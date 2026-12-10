@@ -72,6 +72,7 @@ export class ApiRepo implements Repo {
   };
   submitRound = (event_id: string, team_id: string) => this.act('submitRound', { event_id, team_id });
   reopenRound = (event_id: string, team_id: string) => this.act('reopenRound', { event_id, team_id });
+  setShowdowns = (event_id: string, pairs: { team_x: string; team_y: string }[]) => this.act('setShowdowns', { event_id, pairs });
   setTieOrder = (event_id: string, order: { team_id: string; tiebreak: number }[]) => this.act('setTieOrder', { event_id, order });
   publishEvent = (event_id: string) => this.act('publishEvent', { event_id });
   unpublishEvent = (event_id: string) => this.act('unpublishEvent', { event_id });

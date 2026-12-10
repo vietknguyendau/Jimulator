@@ -110,6 +110,13 @@ export interface Fee {
   paid_at: string | null;
 }
 
+/** A head-to-head matchup inside an event, for bragging rights (no championship points). */
+export interface Showdown {
+  event_id: string;
+  team_x: string;
+  team_y: string;
+}
+
 export interface Snapshot {
   settings: LeagueSettings;
   players: Player[];
@@ -120,6 +127,9 @@ export interface Snapshot {
   cards: Card[];
   pairings: Pairing[];
   tieOrders: TieOrder[];
+  showdowns: Showdown[];
+  /** Live showdown scores: a team's event score once its round is submitted (null = no complete score). */
+  showdownScores: { event_id: string; team_id: string; score: number | null }[];
   results: EventResult[];
   /** Commissioner only. */
   fees: Fee[];

@@ -310,6 +310,20 @@ export function makeServer(db: Db) {
         case 'saveCard':
           await run('update public.cards set hole_scores = $2::smallint[], status = $3 where id = $1', [uuid(a.card_id), checkHoles(a.holes, a.status), a.status]);
           break;
+        case 'setShowdowns': {
+          if (!Array.isArray(a.pairs) || a.pairs.length > 4) throw new BadRequest('Invalid showdowns.');
+          const pairs = a.pairs.map((p: Record<string, unknown>) => ({ team_x: uuid(p.team_x, 'team'), team_y: uuid(p.team_y, 'team') }));
+          const seen = new Set<string>();
+          for (const p of pairs) {
+            if (p.team_x === p.team_y) throw new BadRequest("A team can't face itself.");
+            for (const t of [p.team_x, p.team_y]) {
+              if (seen.has(t)) throw new BadRequest('A team can only be in one showdown per event.');
+              seen.add(t);
+            }
+          }
+          await run('select app_private.set_showdowns($1, $2::jsonb)', [uuid(a.event_id), JSON.stringify(pairs)]);
+          break;
+        }
         case 'setTieOrder': {
           if (!Array.isArray(a.order)) throw new BadRequest('Invalid ruling.');
           const order = a.order.map((o: Record<string, unknown>) => ({ team_id: uuid(o.team_id), tiebreak: optNum(o.tiebreak, 'place') }));

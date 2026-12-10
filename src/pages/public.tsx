@@ -2,9 +2,10 @@ import { useApp } from '../app';
 import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers, TeeTime } from '../components';
 import { eventPhase } from '../lib/eventPhase';
 import {
-  EVENT_POINTS, eventTitle, rulesFor, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, total,
+  EVENT_POINTS, eventTitle, rulesFor, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, showdownRecords, total,
 } from '../lib/league';
 import { leagueToday } from '../lib/time';
+import { ShowdownList } from '../showdown';
 import type { LeagueEvent, Snapshot } from '../lib/types';
 
 const seasonEvents = (snap: Snapshot) =>
@@ -101,7 +102,8 @@ function NextUp({ e }: { e: LeagueEvent }) {
           </li>
         ))}
       </ul>
-      {phase.kind === 'in_progress' && <p className="pending-note">Scores stay private until all four teams have played and official results are published.</p>}
+      {phase.kind === 'in_progress' && <p className="pending-note">Scores stay private until all four teams have played and official results are published.{snap.showdowns.some((d) => d.event_id === e.id) ? ' Showdown scores appear as each team finishes.' : ''}</p>}
+      <ShowdownList e={e} compact />
       <a className="btn" href={`#/events/${e.event_number}`}>Event details</a>
     </Section>
   );
@@ -158,10 +160,17 @@ export function EventPage({ n }: { n: number }) {
       {phase.kind === 'in_progress' && (
         <div className="pending-banner" role="status">
           <strong>{phase.label}.</strong> Scores stay private until all four teams have played and the commissioner publishes official results.
+          {snap.showdowns.some((d) => d.event_id === e.id) && ' Showdown scores show as soon as each team finishes.'}
         </div>
       )}
       {phase.kind === 'awaiting_results' && (
         <div className="pending-banner" role="status"><strong>All four teams have played.</strong> Official results are coming soon.</div>
+      )}
+
+      {snap.showdowns.some((d) => d.event_id === e.id) && (
+        <Section title="Showdowns" kicker="Head-to-head · bragging rights only, no championship points">
+          <ShowdownList e={e} />
+        </Section>
       )}
 
       {phase.kind === 'official' && <Results e={e} />}
@@ -437,6 +446,8 @@ export function Standings() {
         </p>
       </Section>
 
+      <ShowdownRecord />
+
       <GolferStandings />
     </div>
   );
@@ -498,6 +509,38 @@ function GolferStandings() {
         </div>
       )}
       <p className="fine">Gross scores only; handicaps are never used for scoring. DNF = did not finish, DNP = did not play.</p>
+    </Section>
+  );
+}
+
+function ShowdownRecord() {
+  const { snap } = useApp();
+  const events = seasonEvents(snap);
+  if (!snap.showdowns.some((d) => events.some((e) => e.id === d.event_id))) return null;
+  const rec = showdownRecords(snap, events);
+  const rows = [...snap.teams]
+    .map((t) => ({ t, r: rec.get(t.id)! }))
+    .sort((a, b) => b.r.won - a.r.won || a.r.lost - b.r.lost || b.r.halved - a.r.halved || a.t.team_number - b.t.team_number);
+  return (
+    <Section title="Showdown record" kicker="Head-to-head matchups · bragging rights only">
+      <div className="table-wrap">
+        <table className="board showdown-record">
+          <thead>
+            <tr><th scope="col">Team</th><th scope="col" className="num">Won</th><th scope="col" className="num">Lost</th><th scope="col" className="num">Draw</th></tr>
+          </thead>
+          <tbody>
+            {rows.map(({ t, r }) => (
+              <tr key={t.id}>
+                <td>{t.name}<span className="team-players"><br />{teamPlayers(snap, t)}</span></td>
+                <td className="num led">{r.won}</td>
+                <td className="num">{r.lost}</td>
+                <td className="num muted">{r.halved}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="fine">A showdown is won by the team with the better event score. Counts once both teams have played; it doesn't change championship points.</p>
     </Section>
   );
 }

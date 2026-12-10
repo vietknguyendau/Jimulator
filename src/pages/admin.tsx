@@ -364,6 +364,7 @@ export function AdminEvent({ n }: { n: number }) {
       <Steps e={e} />
       <Setup e={e} />
       <TeeTimes e={e} />
+      <ShowdownsEditor e={e} />
       {e.format === 'match_play' && <Pairings e={e} />}
       <LockStep e={e} />
       {e.status !== 'draft' && teams.map((t) => <TeamScores key={t.id} e={e} t={t} />)}
@@ -473,6 +474,53 @@ function Setup({ e }: { e: LeagueEvent }) {
         <button className="btn btn-primary" disabled={!dirty} onClick={save}>Save event</button>
         {dirty && <button className="btn btn-quiet" onClick={() => setF(init())}>Undo changes</button>}
       </div>
+    </Section>
+  );
+}
+
+function ShowdownsEditor({ e }: { e: LeagueEvent }) {
+  const { snap, repo, act } = useApp();
+  const teams = [...snap.teams].sort((a, b) => a.team_number - b.team_number);
+  const current = () => snap.showdowns.filter((d) => d.event_id === e.id).map((d) => ({ team_x: d.team_x, team_y: d.team_y }));
+  const [pairs, setPairs] = useState(current);
+  useEffect(() => setPairs(current()), [snap.showdowns, e.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = JSON.stringify(pairs) !== JSON.stringify(current());
+  const published = e.status === 'published';
+  const tn = (i: number) => teams[i]?.id;
+  const presets: [number, number][][] = [[[0, 1], [2, 3]], [[0, 2], [1, 3]], [[0, 3], [1, 2]]];
+  const used = (skip: number) => new Set(pairs.flatMap((p, i) => (i === skip ? [] : [p.team_x, p.team_y])));
+  const free = teams.filter((t) => !used(-1).has(t.id));
+  return (
+    <Section title="Showdowns" kicker="Head-to-head matchups · bragging rights only · any time before results are published">
+      {!published && (
+        <div className="sd-presets">
+          {presets.map((ps) => (
+            <button key={ps.map((p) => p.join('')).join('-')} className="btn btn-quiet btn-sm" onClick={() => setPairs(ps.map(([a, b]) => ({ team_x: tn(a)!, team_y: tn(b)! })))}>
+              {ps.map(([a, b]) => `${teams[a]?.team_number} vs ${teams[b]?.team_number}`).join(' · ')}
+            </button>
+          ))}
+        </div>
+      )}
+      {pairs.length === 0 && <p className="muted">No showdowns for this event yet. Pick a preset above or add one.</p>}
+      {pairs.map((p, i) => {
+        const taken = used(i);
+        const opts = (keep: string) => teams.filter((t) => t.id === keep || !taken.has(t.id)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>);
+        return (
+          <div key={i} className="sd-edit-row">
+            <select aria-label={`Showdown ${i + 1} first team`} disabled={published} value={p.team_x} onChange={(x) => setPairs(pairs.map((q, j) => (j === i ? { ...q, team_x: x.target.value } : q)))}>{opts(p.team_x)}</select>
+            <span className="sd-edit-vs">VS</span>
+            <select aria-label={`Showdown ${i + 1} second team`} disabled={published} value={p.team_y} onChange={(x) => setPairs(pairs.map((q, j) => (j === i ? { ...q, team_y: x.target.value } : q)))}>{opts(p.team_y)}</select>
+            {!published && <button className="btn btn-quiet btn-sm" onClick={() => setPairs(pairs.filter((_, j) => j !== i))}>Remove</button>}
+          </div>
+        );
+      })}
+      {!published && (
+        <div className="row gap" style={{ marginTop: '0.75rem' }}>
+          {free.length >= 2 && <button className="btn btn-quiet" onClick={() => setPairs([...pairs, { team_x: free[0].id, team_y: free[1].id }])}>Add showdown</button>}
+          <button className="btn btn-primary" disabled={!dirty} onClick={() => act(() => repo.setShowdowns(e.id, pairs), pairs.length ? 'Showdowns saved.' : 'Showdowns cleared.')}>Save showdowns</button>
+        </div>
+      )}
+      <p className="fine">Each team can be in one showdown per event. The better event score wins the showdown; it shows on the event page as soon as each team's round is submitted, and doesn't change championship points.</p>
     </Section>
   );
 }

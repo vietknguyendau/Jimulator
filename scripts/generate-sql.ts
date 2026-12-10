@@ -42,6 +42,9 @@ function demoSql(): string {
     for (const r of d.rounds) {
       out.push(`update public.team_rounds set play_date = ${q(r.date)}, start_time = ${q(r.time)} where event_id = ${e} and team_id = ${q(ids.tid(r.team))};`);
     }
+    if (d.showdowns) {
+      out.push(`select app_private.set_showdowns(${e}, ${q(JSON.stringify(d.showdowns.map(([x, y]) => ({ team_x: ids.tid(x), team_y: ids.tid(y) }))))}::jsonb);`);
+    }
     if (d.lock) out.push(`select app_private.lock_event_core(${e});\nselect set_config('jimulator.workflow', 'off', true);`);
     for (const [team, gross] of Object.entries(d.teamGross ?? {})) {
       out.push(`update public.cards set hole_scores = ${arr(cardFor(d.course!.par, gross, Number(team) * 3))}, status = 'completed' where event_id = ${e} and team_id = ${q(ids.tid(Number(team)))} and player_id is null;`);

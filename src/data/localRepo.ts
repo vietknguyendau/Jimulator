@@ -1,8 +1,8 @@
 // Demo/offline store: the same rules as the league database, kept in browser storage.
 // Used when the league server isn't available (local dev, or no database connected yet), and by the tests.
-import { defaultTitle, EVENT_FORMATS, eventOutcome, fullEventName, isTeamCard } from '../lib/league';
+import { defaultTitle, EVENT_FORMATS, eventOutcome, fullEventName, isTeamCard, liveShowdownScores } from '../lib/league';
 import type { CardStatus, Snapshot } from '../lib/types';
-import { checkCard, checkTime, type EventSetupPatch, type Repo } from './repo';
+import { checkCard, checkShowdowns, checkTime, type EventSetupPatch, type Repo } from './repo';
 
 export interface KV {
   getItem(k: string): string | null;
@@ -28,7 +28,7 @@ export function browserKV(): KV {
 
 export const DEMO_COMMISSIONER = { email: 'commish', password: 'jimulator' };
 
-const STATE_KEY = 'jimulator.2v2.demo.state.v1';
+const STATE_KEY = 'jimulator.2v2.demo.state.v2';
 const AUTH_KEY = 'jimulator.2v2.demo.auth.v1';
 
 let counter = 0;
@@ -47,7 +47,9 @@ export class LocalRepo implements Repo {
     const raw = this.kv.getItem(STATE_KEY);
     if (raw) {
       try {
-        return JSON.parse(raw) as Snapshot;
+        const s = JSON.parse(raw) as Snapshot;
+        s.showdowns ??= [];
+        return s;
       } catch {
         /* reseed */
       }
@@ -81,6 +83,7 @@ export class LocalRepo implements Repo {
 
   async load(): Promise<Snapshot> {
     const s = clone(this.read());
+    s.showdownScores = liveShowdownScores(s);
     if (!this.authed()) {
       // Public view: scores and tie rulings stay private until results are published; fees are commissioner-only.
       const published = new Set(s.events.filter((e) => e.status === 'published').map((e) => e.id));
@@ -282,6 +285,14 @@ export class LocalRepo implements Repo {
       if (this.event(s, eventId).status === 'published') throw new RuleError("Unpublish the results before reopening a team's round.");
       const r = s.rounds.find((x) => x.event_id === eventId && x.team_id === teamId)!;
       Object.assign(r, { status: 'scheduled', submitted_at: null });
+    });
+  }
+
+  async setShowdowns(eventId: string, pairs: { team_x: string; team_y: string }[]) {
+    this.mutate((s) => {
+      if (this.event(s, eventId).status === 'published') throw new RuleError('Results are published. Unpublish the event to change its showdowns.');
+      checkShowdowns(pairs, s.teams.map((t) => t.id));
+      s.showdowns = [...s.showdowns.filter((d) => d.event_id !== eventId), ...pairs.map((p) => ({ event_id: eventId, team_x: p.team_x, team_y: p.team_y }))];
     });
   }
 

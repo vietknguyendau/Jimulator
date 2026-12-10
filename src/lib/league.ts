@@ -3,7 +3,7 @@
 // and season standings with the official tiebreakers.
 // db/migrations/002_scoring.sql implements the same scoring in the database;
 // tests/db.test.ts checks that the two agree.
-import type { Card, EventFormat, EventResult, LeagueEvent, Pairing, Snapshot, Team, TieOrder } from './types';
+import type { Card, EventFormat, EventResult, LeagueEvent, Pairing, Showdown, Snapshot, Team, TieOrder } from './types';
 
 export const HOLES = 18;
 export const EVENT_POINTS = [10, 7, 5, 3];
@@ -371,3 +371,93 @@ export function ordinal(n: number): string {
 }
 
 export const sortTieOrders = (orders: TieOrder[]) => [...orders].sort((a, b) => a.tiebreak - b.tiebreak);
+
+// ---------------------------------------------------------------------------
+// Showdowns: head-to-head matchups inside an event, for bragging rights only
+// ---------------------------------------------------------------------------
+
+export type ShowdownStatus = 'waiting' | 'live' | 'decided' | 'final';
+
+export interface ShowdownState {
+  showdown: Showdown;
+  /** Each side's event score once known (gross, or match points); null = not in yet or no complete score. */
+  x: number | null;
+  y: number | null;
+  xIn: boolean;
+  yIn: boolean;
+  /** waiting: neither has played · live: one is in · decided: both in, not official yet · final: results published. */
+  status: ShowdownStatus;
+  winner: string | null;
+  halved: boolean;
+}
+
+export function showdownState(
+  s: Pick<Snapshot, 'showdownScores' | 'results'>,
+  e: Pick<LeagueEvent, 'id' | 'format' | 'status'>,
+  sd: Showdown,
+): ShowdownState {
+  const official = e.status === 'published';
+  const find = (team: string) =>
+    official
+      ? s.results.find((r) => r.event_id === e.id && r.team_id === team)
+      : s.showdownScores.find((r) => r.event_id === e.id && r.team_id === team);
+  const rx = find(sd.team_x);
+  const ry = find(sd.team_y);
+  const x = rx?.score ?? null;
+  const y = ry?.score ?? null;
+  const xIn = !!rx;
+  const yIn = !!ry;
+  const status: ShowdownStatus = official ? 'final' : xIn && yIn ? 'decided' : xIn || yIn ? 'live' : 'waiting';
+  let winner: string | null = null;
+  let halved = false;
+  if (status === 'decided' || status === 'final') {
+    if (x != null && y != null) {
+      const d = higherIsBetter(e.format) ? y - x : x - y; // < 0 means x is better
+      if (d === 0) halved = true;
+      else winner = d < 0 ? sd.team_x : sd.team_y;
+    } else if (x != null) winner = sd.team_x;
+    else if (y != null) winner = sd.team_y;
+  }
+  return { showdown: sd, x, y, xIn, yIn, status, winner, halved };
+}
+
+/** Each team's showdown record (won–lost–halved) across the season's decided and official showdowns. */
+export function showdownRecords(s: Pick<Snapshot, 'showdowns' | 'showdownScores' | 'results' | 'teams'>, events: LeagueEvent[]) {
+  const rec = new Map(s.teams.map((t) => [t.id, { won: 0, lost: 0, halved: 0 }]));
+  for (const e of events) {
+    for (const sd of s.showdowns.filter((d) => d.event_id === e.id)) {
+      const st = showdownState(s, e, sd);
+      if (st.status !== 'decided' && st.status !== 'final') continue;
+      const rx = rec.get(sd.team_x);
+      const ry = rec.get(sd.team_y);
+      if (!rx || !ry) continue;
+      if (st.halved || !st.winner) {
+        rx.halved++;
+        ry.halved++;
+      } else if (st.winner === sd.team_x) {
+        rx.won++;
+        ry.lost++;
+      } else {
+        ry.won++;
+        rx.lost++;
+      }
+    }
+  }
+  return rec;
+}
+
+/** The live showdown scores the public may see: submitted rounds of teams in a showdown (match play waits for all four). */
+export function liveShowdownScores(s: Pick<Snapshot, 'events' | 'showdowns' | 'rounds' | 'teams' | 'pairings' | 'cards'>): Snapshot['showdownScores'] {
+  const out: Snapshot['showdownScores'] = [];
+  for (const e of s.events) {
+    const sds = s.showdowns.filter((d) => d.event_id === e.id);
+    if (!sds.length) continue;
+    const submitted = (team: string) => s.rounds.some((r) => r.event_id === e.id && r.team_id === team && r.status === 'submitted');
+    if (e.format === 'match_play' && !s.teams.every((t) => submitted(t.id))) continue;
+    for (const t of s.teams) {
+      if (!sds.some((d) => d.team_x === t.id || d.team_y === t.id) || !submitted(t.id)) continue;
+      out.push({ event_id: e.id, team_id: t.id, score: teamScore(s, e, t).score });
+    }
+  }
+  return out;
+}

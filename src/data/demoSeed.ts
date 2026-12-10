@@ -57,6 +57,8 @@ export function leagueSnapshot(): Snapshot {
     cards: [],
     pairings,
     tieOrders: [],
+    showdowns: [],
+    showdownScores: [],
     results: [],
     fees: LEAGUE_PLAYERS.map((p) => ({ player_id: pid(p.n), paid: false, paid_at: null })),
     paidCount: 0,
@@ -103,12 +105,15 @@ export interface DemoEvent {
   status?: Record<number, CardStatus>;
   submit?: number[];
   tieOrder?: { team: number; tiebreak: number }[];
+  /** Head-to-head showdowns: [team, team] pairs. */
+  showdowns?: [number, number][];
   publish?: boolean;
 }
 
 export const DEMO_EVENTS: DemoEvent[] = [
   {
     n: 1,
+    showdowns: [[1, 2], [3, 4]],
     course: { name: 'Pebble Beach Golf Links', tees: 'Blue', par: PEBBLE, sim: sim('Stimp 11', 'Medium', 'Calm') },
     rounds: [
       { team: 1, date: '2026-11-09', time: '18:30' },
@@ -124,6 +129,7 @@ export const DEMO_EVENTS: DemoEvent[] = [
   },
   {
     n: 2,
+    showdowns: [[1, 3], [2, 4]],
     course: { name: 'TPC Sawgrass', tees: 'White', par: SAWGRASS, sim: sim('Stimp 12', 'Firm', '5–10 mph, random') },
     rounds: [
       { team: 3, date: '2026-11-21', time: '18:30' },
@@ -137,6 +143,7 @@ export const DEMO_EVENTS: DemoEvent[] = [
   },
   {
     n: 3,
+    showdowns: [[1, 4], [2, 3]],
     course: { name: 'St Andrews Old Course', tees: 'White', par: OLD_COURSE, sim: sim('Stimp 10', 'Firm', '10–15 mph') },
     rounds: [
       { team: 1, date: '2026-12-07', time: '18:30' },
@@ -168,6 +175,7 @@ export async function buildDemoSnapshot(): Promise<Snapshot> {
     const e = eid(d.n);
     if (d.course) await repo.updateEvent(e, { course_name: d.course.name, tees: d.course.tees, par: d.course.par, sim_settings: d.course.sim });
     for (const r of d.rounds) await repo.scheduleRound(e, tid(r.team), r.date, r.time);
+    if (d.showdowns) await repo.setShowdowns(e, d.showdowns.map(([x, y]) => ({ team_x: tid(x), team_y: tid(y) })));
     if (d.lock) await repo.lockEvent(e);
     let s = await repo.load();
     for (const [team, gross] of Object.entries(d.teamGross ?? {})) {

@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { makeServer, upgrade, type Db } from '../api/_lib/server';
 import { leagueSetupFile, seedDemoFile } from '../scripts/generate-sql';
 import { buildDemoSnapshot, cardFor, ids } from '../src/data/demoSeed';
-import { eventOutcome } from '../src/lib/league';
+import { eventOutcome, liveShowdownScores, showdownRecords, showdownState } from '../src/lib/league';
 import type { Snapshot } from '../src/lib/types';
 
 const ROOT = join(__dirname, '..');
@@ -201,7 +201,7 @@ describe('editing events', () => {
     `);
     const db: Db = { query: async (text, params = []) => (await pg.query(text, params)).rows as never[] };
     await expect(pg.query(`update events set format = 'scramble' where event_number = 3`)).rejects.toThrow(/official_format/);
-    expect(await upgrade(db)).toEqual([4]);
+    expect(await upgrade(db)).toEqual([4, 5]);
     expect(await upgrade(db)).toEqual([]);
     const rows = (await pg.query<{ format: string; holes: number; name: string }>(`select format, holes, name from events order by event_number`)).rows;
     expect(rows).toEqual([
@@ -216,6 +216,58 @@ describe('editing events', () => {
     // A fresh setup from db/neon_setup.sql already includes it.
     const fresh = await freshDb(leagueSetupFile());
     expect(await upgrade({ query: async (t, p = []) => (await fresh.query(t, p)).rows as never[] })).toEqual([]);
+  });
+});
+
+describe('showdowns', () => {
+  it('shows each team score live once its round is submitted, and the winner once both are in', async () => {
+    const c = await connect(await freshDb(seedDemoFile()));
+    // Demo: Event 2 showdowns are Team 1 vs Team 3 (both played) and Team 2 vs Team 4 (neither yet).
+    let pub = await c.snapshot(false);
+    expect(pub.showdowns.filter((d) => d.event_id === ids.eid(2))).toEqual([
+      { event_id: ids.eid(2), team_x: ids.tid(1), team_y: ids.tid(3) },
+      { event_id: ids.eid(2), team_x: ids.tid(2), team_y: ids.tid(4) },
+    ]);
+    expect(pub.cards.filter((x) => x.event_id === ids.eid(2))).toHaveLength(0); // scorecards stay private
+    const e2 = pub.events[1];
+    const [a, b] = pub.showdowns.filter((d) => d.event_id === e2.id).map((d) => showdownState(pub, e2, d));
+    expect(a).toMatchObject({ status: 'decided', x: 79, y: 76, winner: ids.tid(3) });
+    expect(b).toMatchObject({ status: 'waiting', x: null, y: null, winner: null });
+
+    // Team 2 plays and is submitted: its score shows, Team 4's doesn't yet.
+    const com = await c.snapshot(true);
+    const card2 = com.cards.find((x) => x.event_id === e2.id && x.team_id === ids.tid(2))!;
+    ok(await c.act('saveCard', { card_id: card2.id, holes: cardFor(com.events[1].par as number[], 81, 2), status: 'completed' }));
+    pub = await c.snapshot(false);
+    expect(pub.showdownScores.find((x) => x.team_id === ids.tid(2) && x.event_id === e2.id)).toBeUndefined(); // not submitted yet
+    ok(await c.act('submitRound', { event_id: e2.id, team_id: ids.tid(2) }));
+    pub = await c.snapshot(false);
+    expect(showdownState(pub, e2, pub.showdowns.find((d) => d.team_x === ids.tid(2) && d.event_id === e2.id)!)).toMatchObject({ status: 'live', x: 81, y: null });
+    // The database and the app engine agree on live scores.
+    expect(pub.showdownScores.filter((x) => x.event_id === e2.id).sort((p, q) => p.team_id.localeCompare(q.team_id)))
+      .toEqual(liveShowdownScores(await c.snapshot(true)).filter((x) => x.event_id === e2.id).sort((p, q) => p.team_id.localeCompare(q.team_id)));
+  });
+
+  it('a team is in one showdown per event; set by the commissioner until results are published', async () => {
+    const c = await connect(await freshDb(seedDemoFile()));
+    const pair = (x: number, y: number) => ({ team_x: ids.tid(x), team_y: ids.tid(y) });
+    expect(await c.act('setShowdowns', { event_id: ids.eid(4), pairs: [pair(1, 2), pair(2, 3)] })).toMatch(/one showdown per event/);
+    expect(await c.act('setShowdowns', { event_id: ids.eid(4), pairs: [pair(1, 1)] })).toMatch(/face itself/);
+    expect(await c.act('setShowdowns', { event_id: ids.eid(4), pairs: [pair(1, 2)] }, 'public')).toMatch(/Only the commissioner/);
+    ok(await c.act('setShowdowns', { event_id: ids.eid(4), pairs: [pair(4, 1), pair(3, 2)] }));
+    expect((await c.snapshot(false)).showdowns.filter((d) => d.event_id === ids.eid(4))).toEqual([
+      { event_id: ids.eid(4), ...pair(4, 1) }, { event_id: ids.eid(4), ...pair(3, 2) },
+    ]);
+    ok(await c.act('setShowdowns', { event_id: ids.eid(4), pairs: [] }));
+    expect((await c.snapshot(false)).showdowns.filter((d) => d.event_id === ids.eid(4))).toEqual([]);
+    expect(await c.act('setShowdowns', { event_id: ids.eid(1), pairs: [pair(1, 3)] })).toMatch(/Unpublish/);
+    // Event 1 is official: Team 1 (66) beat Team 2 (69); Team 3 (64) beat Team 4 (69).
+    const s = await c.snapshot(false);
+    const states = s.showdowns.filter((d) => d.event_id === ids.eid(1)).map((d) => showdownState(s, s.events[0], d));
+    expect(states.map((x) => [x.status, x.winner])).toEqual([['final', ids.tid(1)], ['final', ids.tid(3)]]);
+    const rec = showdownRecords(s, s.events);
+    expect(rec.get(ids.tid(3))).toEqual({ won: 2, lost: 0, halved: 0 });
+    expect(rec.get(ids.tid(1))).toEqual({ won: 1, lost: 1, halved: 0 });
   });
 });
 

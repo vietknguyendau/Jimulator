@@ -41,6 +41,8 @@ export interface Repo {
   saveCard(cardId: string, holes: (number | null)[], status: CardStatus): Promise<void>;
   submitRound(eventId: string, teamId: string): Promise<void>;
   reopenRound(eventId: string, teamId: string): Promise<void>;
+  /** Replace an event's showdowns (head-to-head matchups). Each team at most once per event. */
+  setShowdowns(eventId: string, pairs: { team_x: string; team_y: string }[]): Promise<void>;
   /** The commissioner's order for tied teams (1 = finishes ahead). Replaces any earlier ruling for the event. */
   setTieOrder(eventId: string, order: { team_id: string; tiebreak: number }[]): Promise<void>;
   publishEvent(eventId: string): Promise<void>;
@@ -57,6 +59,18 @@ export function checkCard(holes: (number | null)[], status: CardStatus, eventHol
     if (status === 'completed' && played !== eventHoles) throw new Error(`A completed round needs all ${eventHoles} holes.`);
   }
   if (status === 'dna' && played > 0) throw new Error("A golfer or team that did not play can't have hole scores.");
+}
+
+export function checkShowdowns(pairs: { team_x: string; team_y: string }[], teamIds: string[]): void {
+  const seen = new Set<string>();
+  for (const p of pairs) {
+    if (!teamIds.includes(p.team_x) || !teamIds.includes(p.team_y)) throw new Error('Pick two teams for each showdown.');
+    if (p.team_x === p.team_y) throw new Error("A team can't face itself.");
+    for (const t of [p.team_x, p.team_y]) {
+      if (seen.has(t)) throw new Error('A team can only be in one showdown per event.');
+      seen.add(t);
+    }
+  }
 }
 
 export function checkTime(date: string | null, time: string | null): void {

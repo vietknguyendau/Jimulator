@@ -21,6 +21,7 @@ Until a database is connected, the app runs as a **demo league** in the browser.
 | Stroke Play: both golfers' gross added (Event 3: two 9-hole rounds, e.g. 42 + 45 = 87) | One card per golfer; both must finish. |
 | Best Ball: lower gross on each hole, added up | One card per golfer; if a partner doesn't play, the other's ball counts. |
 | Match Play (optional format the commissioner can pick): each golfer plays one golfer from each other team; win 1, tie ½, loss 0 | 12 matches, scored hole by hole from each golfer's own round. The commissioner sets who plays whom. |
+| Showdowns: head-to-head matchups (e.g. Team 1 vs Team 2), bragging rights only | Jim sets them per event (League office → event → Showdowns; presets like 1 vs 2 · 3 vs 4). Shown as fighting-game style VS cards on the event and home pages, with live scores as each team's round is submitted, and a season Showdown record on Standings. No championship points. |
 | Scores submitted after each event | The commissioner enters each team's scores and taps **Submit**. Scores stay private until all four teams have played and results are published, so later teams can't see the number to beat. |
 | Event points: 10 / 7 / 5 / 3, to the team | Awarded when the commissioner publishes. |
 | Event ties: agreed tiebreaker before points | The app flags any tie and the commissioner sets the finishing order before publishing. Results show "tie ruled". |
