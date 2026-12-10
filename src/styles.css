@@ -252,3 +252,48 @@ input[type='radio'] { width: auto; min-height: 0; accent-color: var(--turf); }
 .match-list li > span:first-child { grid-area: day; }
 .match-list li > strong { grid-area: who; }
 .match-list li > .led { grid-area: res; text-align: right; }
+
+/* 2v2 league */
+.tee-list { list-style: none; padding: 0 !important; margin: 0.5rem 0 1rem; display: grid; gap: 0.4rem; }
+.tee-list li { display: grid; grid-template-columns: 1fr auto auto; gap: 0.75rem; align-items: center; padding: 0.55rem 0.75rem; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); margin: 0 !important; }
+.tee-list.compact li { padding: 0.35rem 0.6rem; font-size: 0.9rem; }
+.tee-list .tick { color: var(--turf); font-size: 0.85rem; font-weight: 700; }
+.pot { font-size: 1.15rem; margin: 0; }
+.pot .led { font-size: 1.8rem; font-family: var(--display); }
+.rule-event h3 { font-family: var(--display); text-transform: uppercase; font-size: 1.15rem; margin: 1rem 0 0.4rem; color: var(--turf); }
+.rule-event:first-child h3 { margin-top: 0; }
+.golfer-row { display: grid; grid-template-columns: 1fr 6rem auto; gap: 0.5rem; align-items: center; }
+.fee-list { list-style: none; padding: 0 !important; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.4rem 1rem; }
+.fee-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.45rem 0; border-bottom: 1px solid var(--line); margin: 0 !important; }
+.fee-list input[type='checkbox'] { width: 1.15rem; height: 1.15rem; min-height: 0; accent-color: var(--turf); }
+textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 0.55rem 0.7rem; width: 100%; resize: vertical; }
+.team-label { display: grid; width: 9rem !important; font-family: var(--display); text-transform: uppercase; }
+.team-label .team-players { font-family: var(--body); text-transform: none; font-weight: 500; }
+.par-row { display: grid; grid-template-columns: repeat(9, minmax(2.4rem, 1fr)); gap: 0.35rem; border: 0; padding: 0; margin: 0 0 1rem; }
+.par-row legend { font-size: 0.8rem; color: var(--muted); font-weight: 600; margin-bottom: 0.4rem; }
+.par-row label { text-align: center; font-size: 0.72rem; }
+.par-row input { text-align: center; padding: 0.3rem 0.1rem; min-height: 2.2rem; }
+.pair-list { list-style: none; padding: 0 !important; margin: 0; display: grid; gap: 0.6rem; }
+.pair-list li { display: grid; gap: 0.25rem; margin: 0 !important; }
+.card18 { border: 1px solid var(--line); border-radius: 12px; padding: 0.75rem; margin-bottom: 0.75rem; background: var(--surface-2); }
+.card18.unsaved { border-color: rgba(255, 194, 74, 0.6); }
+.card18-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-bottom: 0.6rem; }
+.card18-head strong { flex: 1 1 auto; }
+.card18-head select { width: auto; min-width: 9rem; }
+.holes9 { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 0.3rem; margin-bottom: 0.35rem; }
+.holes9 label { gap: 0.15rem; text-align: center; font-size: 0.7rem; }
+.holes9 label em { font-style: normal; color: var(--muted); opacity: 0.8; }
+.holes9 .hole { width: 100%; min-height: 2.5rem; text-align: center; padding: 0.2rem; }
+.tie-box { margin-top: 1rem; padding: 1rem; border: 1px solid rgba(255, 194, 74, 0.45); border-radius: 12px; background: rgba(255, 194, 74, 0.06); }
+.tie-group p { margin: 0 0 0.5rem; }
+.tie-pick { display: inline-grid; margin: 0 0.75rem 0.75rem 0; min-width: 9rem; }
+.badge-in_progress { background: rgba(255, 194, 74, 0.12); border-color: rgba(255, 194, 74, 0.45); color: var(--led); }
+.pip-in_progress { border-color: var(--led); color: var(--led); }
+@media (max-width: 520px) {
+  .tee-list li { grid-template-columns: 1fr auto; }
+  .tee-list li > .tick { grid-column: span 2; }
+  .par-row { grid-template-columns: repeat(6, 1fr); }
+  .golfer-row { grid-template-columns: 1fr 5rem; }
+  .golfer-row .row-actions { grid-column: span 2; }
+}
+.card-head { flex-wrap: wrap; }

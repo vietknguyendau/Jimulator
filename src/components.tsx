@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import { useApp } from './app';
 import type { EventPhase } from './lib/eventPhase';
-import { formatPoints, ordinal } from './lib/leaderboard';
+import { ordinal } from './lib/league';
 import { formatSessionDate, formatStartTime } from './lib/time';
-import type { EventSession, LeagueEvent, Snapshot, Team } from './lib/types';
+import type { Snapshot, Team, TeamRound } from './lib/types';
 
 export function Layout({ route, children }: { route: string[]; children: ReactNode }) {
   const { snap, repo } = useApp();
@@ -29,13 +29,13 @@ export function Layout({ route, children }: { route: string[]; children: ReactNo
       </header>
       {repo.mode === 'demo' && (
         <div className="demo-bar">
-          Demo league — data lives in this browser. Connect Supabase to go live (see README).
+          Demo league — data lives in this browser. Connect the Neon database on Vercel to go live (see README).
         </div>
       )}
       <main>{children}</main>
       <footer className="site-footer">
         <span>{snap.settings.league_name}</span>
-        <span>Season {snap.settings.season_year} · Five events. One champion.</span>
+        <span>Five events. Four teams. Eight golfers. One championship.</span>
       </footer>
     </>
   );
@@ -45,23 +45,29 @@ export function PhaseBadge({ phase }: { phase: EventPhase }) {
   return <span className={`badge badge-${phase.kind}`}>{phase.label}</span>;
 }
 
-export function SessionLine({ s }: { s: EventSession }) {
+export const playerName = (snap: Snapshot, id: string | null) => (id ? snap.players.find((p) => p.id === id)?.name ?? 'Unknown' : '');
+export const teamById = (snap: Snapshot, id: string) => snap.teams.find((t) => t.id === id);
+export const teamName = (snap: Snapshot, id: string) => teamById(snap, id)?.name ?? 'Team';
+export const teamPlayers = (snap: Snapshot, t: Team) => `${playerName(snap, t.player_a)} & ${playerName(snap, t.player_b)}`;
+export const pos = (p: number | null, tied = false) => (p == null ? '—' : `${tied ? 'T' : ''}${ordinal(p)}`);
+export const fmt = (n: number | null) => (n == null ? '—' : Number.isInteger(n) ? String(n) : n.toFixed(1));
+export const money = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+
+export function roundsFor(snap: Snapshot, eventId: string): TeamRound[] {
+  return snap.rounds
+    .filter((r) => r.event_id === eventId)
+    .sort((a, b) => (a.play_date ?? '9999').localeCompare(b.play_date ?? '9999') || (teamById(snap, a.team_id)?.team_number ?? 0) - (teamById(snap, b.team_id)?.team_number ?? 0));
+}
+
+export function TeeTime({ r }: { r: TeamRound }) {
+  if (!r.play_date) return <span className="muted">Not scheduled</span>;
   return (
-    <span className="session-line">
-      <strong>Day {s.session_number}</strong> {formatSessionDate(s.session_date)} · {formatStartTime(s.start_time)}
-      {s.status === 'resolved' && <span className="tick" aria-label="complete"> ✓</span>}
+    <span>
+      {formatSessionDate(r.play_date)}
+      {r.start_time ? ` · ${formatStartTime(r.start_time)}` : ''}
     </span>
   );
 }
-
-export function eventSessions(snap: Snapshot, e: LeagueEvent) {
-  return snap.sessions.filter((s) => s.event_id === e.id).sort((a, b) => a.session_number - b.session_number);
-}
-
-export const playerName = (snap: Snapshot, id: string) => snap.players.find((p) => p.id === id)?.name ?? 'Unknown';
-
-export const pos = (p: number | null, tied: boolean) => (p == null ? '—' : `${tied ? 'T' : ''}${ordinal(p)}`);
-export const pts = formatPoints;
 
 export function Section({ title, kicker, children, actions }: { title: string; kicker?: string; children: ReactNode; actions?: ReactNode }) {
   return (
@@ -77,11 +83,3 @@ export function Section({ title, kicker, children, actions }: { title: string; k
     </section>
   );
 }
-
-/** "Jim & Tony" under a team's name, unless the name already says exactly that. */
-export function teamPlayers(snap: Snapshot, t: { name: string; player_a: string; player_b: string }): string | null {
-  const line = `${playerName(snap, t.player_a)} & ${playerName(snap, t.player_b)}`;
-  const norm = (x: string) => x.toLowerCase().replace(/\s+/g, ' ').replace(/ and /g, ' & ').trim();
-  return norm(t.name) === norm(line) ? null : line;
-}
-export type { Team };

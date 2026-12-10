@@ -1,30 +1,29 @@
-// Shared data shapes. These mirror the Supabase tables in supabase/migrations.
+// JIMULATOR 2v2 Sim Golf League — data shapes. These mirror the tables in db/migrations.
 
-export type FieldSizeBasis = 'starters' | 'finishers';
+export type EventFormat = 'scramble' | 'alt_shot' | 'stroke_aggregate' | 'best_ball' | 'match_play';
 
 export interface LeagueSettings {
   league_name: string;
   season_year: number;
-  /** Commissioner-approved rule: does field size count everyone who teed off, or only 9-hole finishers? */
-  field_size_basis: FieldSizeBasis;
-  time_zone: string; // always America/Chicago for this league
-  /** Match play points per player; null until the commissioner sets them. */
-  match_win_points: number | null;
-  match_halve_points: number | null;
+  entry_fee: number; // per golfer
+  payout_note: string; // e.g. "Prize pot and payouts to be determined"
+  time_zone: string; // America/Chicago
 }
-
-export type HandicapSource = 'ghin' | 'manual';
 
 export interface Player {
   id: string;
   name: string;
-  ghin_number: string | null;
+  /** Used only to build balanced teams. Never used for scoring. */
   handicap_index: number | null;
-  handicap_source: HandicapSource;
-  active: boolean;
 }
 
-export type EventStatus = 'draft' | 'locked' | 'published';
+export interface Team {
+  id: string;
+  team_number: number; // 1..4
+  name: string;
+  player_a: string;
+  player_b: string;
+}
 
 export interface SimSettings {
   green_speed: string;
@@ -34,143 +33,94 @@ export interface SimSettings {
   mulligans: string;
 }
 
-export type EventFormat = 'individual' | 'scramble' | 'alt_shot' | 'shamble' | 'best_ball' | 'match_play';
-export type MatchType = 'singles' | 'fourball';
+export type EventStatus = 'draft' | 'locked' | 'published';
 
 export interface LeagueEvent {
   id: string;
-  format: EventFormat;
-  /** Team formats: 2 (season teams) or 4 (each session's group is a team). */
-  team_size: 2 | 4;
-  /** Best ball / shamble: how many net scores count on each hole. */
-  counting_scores: number;
-  /** Match play: 1 vs 1, or 2 vs 2 best ball with season teams. */
-  match_type: MatchType;
-  /** Stroke index from the course card (1–18) for holes 1–9; needed when strokes fall hole by hole. */
-  hole_si: (number | null)[] | null;
   season_year: number;
   event_number: number; // 1..5
+  format: EventFormat;
   name: string;
   course_name: string;
   tees: string;
-  par9: number | null;
-  course_rating9: number | null;
-  slope9: number | null;
+  /** Par for holes 1–18 (optional, for display). */
+  par: (number | null)[] | null;
   sim_settings: SimSettings;
   status: EventStatus;
   locked_at: string | null;
   published_at: string | null;
 }
 
-export type SessionStatus = 'scheduled' | 'resolved';
-
-export interface EventSession {
-  id: string;
+/** Each team schedules its own round for each event. */
+export interface TeamRound {
   event_id: string;
-  session_number: 1 | 2;
-  /** Calendar date in the league time zone (America/Chicago), YYYY-MM-DD */
-  session_date: string;
-  /** Local start time in the league time zone, HH:MM */
-  start_time: string;
-  status: SessionStatus;
-  resolved_at: string | null;
+  team_id: string;
+  play_date: string | null; // YYYY-MM-DD, Central
+  start_time: string | null; // HH:MM, Central
+  status: 'scheduled' | 'submitted';
+  submitted_at: string | null;
 }
 
-export interface SessionAssignment {
+export type CardStatus = 'pending' | 'completed' | 'dnf' | 'dna';
+
+/**
+ * An 18-hole gross scorecard. Scramble and alternate shot: one per team (player_id null).
+ * Stroke play, best ball and match play: one per golfer. Private until the event is published.
+ */
+export interface Card {
   id: string;
   event_id: string;
-  session_id: string;
-  player_id: string;
-  // Handicap snapshot, filled in when the event is locked.
-  index_used: number | null;
-  course_handicap: number | null; // unrounded 9-hole course handicap
-  strokes: number | null; // 80% allowance, rounded
-  handicap_confirmed_at: string | null;
-  /** Match play singles: players with the same slot in a session play each other. */
-  match_slot: 1 | 2 | null;
-}
-
-export type ResultStatus = 'pending' | 'completed' | 'dnf' | 'dna';
-
-/** Private until the event is published. */
-export interface RoundScore {
-  assignment_id: string;
-  hole_scores: (number | null)[]; // length 9
-  status: ResultStatus;
+  team_id: string;
+  player_id: string | null;
+  hole_scores: (number | null)[];
+  status: CardStatus;
   updated_at: string;
+}
+
+/** Event 5: for each pair of teams, who plays whom. swap = false → A vs A and B vs B. */
+export interface Pairing {
+  event_id: string;
+  team_x: string;
+  team_y: string;
+  swap: boolean;
+}
+
+/** The commissioner's ruling for teams tied in an event: lower = finishes ahead. */
+export interface TieOrder {
+  event_id: string;
+  team_id: string;
+  tiebreak: number;
 }
 
 export interface EventResult {
   event_id: string;
-  player_id: string;
-  /** Season team, when the player's entry was one. */
-  team_id: string | null;
-  /** The team / match entry this result came from (team and match formats). */
-  entry_id: string | null;
-  /** Match play: e.g. "Won 2 up vs Austin". */
-  detail: string | null;
-  session_number: number;
-  status: Exclude<ResultStatus, 'pending'>;
-  position: number | null;
-  tied: boolean;
-  gross: number | null;
-  strokes: number | null;
-  net: number | null;
+  team_id: string;
+  position: number; // 1..4
+  score: number | null; // gross total, or match points in Event 5
   points: number;
+  completed: boolean;
+  tied: boolean; // finishing place decided by the commissioner's tiebreak
 }
 
-/** Fixed 2-person scramble team for a season. */
-export interface Team {
-  id: string;
-  season_year: number;
-  name: string;
-  player_a: string;
-  player_b: string;
-}
-
-/**
- * One competitor in a team or match event, created when the event is locked:
- * a season team, a 4-person session group, or (match play singles) one player.
- */
-export interface EventEntry {
-  id: string;
-  event_id: string;
-  session_id: string;
-  team_id: string | null; // season team, when the entry is one
-  match_slot: 1 | 2 | null;
-  /** Team strokes for one-card formats (scramble, alternate shot). */
-  strokes: number | null;
-  confirmed_at: string;
-}
-
-export interface EntryMember {
-  entry_id: string;
+export interface Fee {
   player_id: string;
-  course_handicap: number; // unrounded 9-hole course handicap
-  /** Per-hole formats: strokes this player receives over 9 holes (match play: off the low player). */
-  playing_handicap: number | null;
-}
-
-/** One card per team for scramble / alternate shot. Private until published. */
-export interface EntryScore {
-  entry_id: string;
-  hole_scores: (number | null)[];
-  status: ResultStatus;
-  updated_at: string;
+  paid: boolean;
+  paid_at: string | null;
 }
 
 export interface Snapshot {
   settings: LeagueSettings;
   players: Player[];
-  events: LeagueEvent[];
-  sessions: EventSession[];
-  assignments: SessionAssignment[];
-  /** Only the rows the current viewer may see (commissioner, or published events). */
-  scores: RoundScore[];
-  results: EventResult[];
   teams: Team[];
-  entries: EventEntry[];
-  entryMembers: EntryMember[];
-  /** Only the rows the current viewer may see. */
-  entryScores: EntryScore[];
+  events: LeagueEvent[];
+  rounds: TeamRound[];
+  /** Only the cards the viewer may see: the commissioner's, or published events'. */
+  cards: Card[];
+  pairings: Pairing[];
+  tieOrders: TieOrder[];
+  results: EventResult[];
+  /** Commissioner only. */
+  fees: Fee[];
+  /** Public: how many golfers have paid. */
+  paidCount: number;
 }

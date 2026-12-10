@@ -1,22 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../app';
-import { eventSessions, PhaseBadge, playerName, pos, pts, Section, SessionLine, teamPlayers } from '../components';
+import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers } from '../components';
 import { DEMO_COMMISSIONER } from '../data/localRepo';
 import { eventPhase } from '../lib/eventPhase';
-import { ratingComplete, strokesReceived } from '../lib/handicap';
-import {
-  allowanceText, computeOutcome, entryName, entrySize, FORMAT_LABEL, formatName, isPerHole, isTeamCard, lockedCourseHandicap,
-  planEntries, usesSeasonTeams,
-} from '../lib/formats';
-import { grossOf, holesPlayed } from '../lib/leaderboard';
-import { lockProblems, MAX_PER_SESSION, MAX_TEAMS, teamName, teamOf } from '../lib/schedule';
-import { addDays, formatSessionDate, formatStartTime, leagueInstant } from '../lib/time';
-import type { EventFormat, EventSession, LeagueEvent, MatchType, Player, ResultStatus, SimSettings, Team } from '../lib/types';
+import { EVENT_POINTS, eventOutcome, FORMAT_LABEL, holesPlayed, isTeamCard, matchList, matches, potSummary, total } from '../lib/league';
+import { formatSessionDate, formatStartTime, leagueInstant } from '../lib/time';
+import type { Card, CardStatus, LeagueEvent, Player, SimSettings, Team } from '../lib/types';
 
 // ---------------------------------------------------------------------------
 export function AdminHome() {
   const { commissioner } = useApp();
-  return commissioner ? <AdminDashboard /> : <SignIn />;
+  return commissioner ? <LeagueOffice /> : <SignIn />;
 }
 
 function SignIn() {
@@ -43,13 +37,13 @@ function SignIn() {
         <label>Email<input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
         <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
         <button className="btn btn-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-        <p className="fine">Only the league commissioner signs in. Players don't need an account.{demo && ` Demo login: ${DEMO_COMMISSIONER.email} / ${DEMO_COMMISSIONER.password}`}</p>
+        <p className="fine">Only the league commissioner signs in. Golfers don't need an account.{demo && ` Demo login: ${DEMO_COMMISSIONER.email} / ${DEMO_COMMISSIONER.password}`}</p>
       </form>
     </div>
   );
 }
 
-function AdminDashboard() {
+function LeagueOffice() {
   const { snap, repo, act, email } = useApp();
   const events = snap.events.filter((e) => e.season_year === snap.settings.season_year).sort((a, b) => a.event_number - b.event_number);
   return (
@@ -62,28 +56,31 @@ function AdminDashboard() {
         <button className="btn" onClick={() => act(() => repo.signOut(), 'Signed out. Saved scores stay saved.')}>Sign out</button>
       </header>
 
-      <Section title="Events" kicker={`Season ${snap.settings.season_year}`}>
+      <Section title="Events" kicker="Five events · fixed formats">
         <ul className="admin-events">
-          {events.map((e) => (
-            <li key={e.id}>
-              <a href={`#/admin/events/${e.event_number}`}>
-                <span className="ev-num">{e.event_number}</span>
-                <span className="ev-body">
-                  <strong>{e.name}</strong>
-                  <span className="muted small">
-                    {eventSessions(snap, e).map((s) => `Day ${s.session_number} ${formatSessionDate(s.session_date)}`).join(' · ') || 'No sessions yet'}
+          {events.map((e) => {
+            const played = snap.rounds.filter((r) => r.event_id === e.id && r.status === 'submitted').length;
+            return (
+              <li key={e.id}>
+                <a href={`#/admin/events/${e.event_number}`}>
+                  <span className="ev-num">{e.event_number}</span>
+                  <span className="ev-body">
+                    <strong>{FORMAT_LABEL[e.format]}</strong>
+                    <span className="muted small">{e.course_name || 'Course not set'} · {played} of 4 teams submitted</span>
                   </span>
-                </span>
-                <PhaseBadge phase={eventPhase(e, snap.sessions)} />
-              </a>
-            </li>
-          ))}
+                  <PhaseBadge phase={eventPhase(e, snap.rounds)} />
+                </a>
+              </li>
+            );
+          })}
         </ul>
       </Section>
 
-      <Players />
       <Teams />
+      <Golfers />
+      <Fees />
       <Settings />
+      {repo.mode === 'server' && <Password />}
       {repo.mode === 'demo' && (
         <Section title="Demo data">
           <button
@@ -103,171 +100,141 @@ function AdminDashboard() {
   );
 }
 
-function Settings() {
-  const { snap, repo, act } = useApp();
-  const [win, setWin] = useState(snap.settings.match_win_points?.toString() ?? '');
-  const [halve, setHalve] = useState(snap.settings.match_halve_points?.toString() ?? '');
-  const toNum = (v: string) => (v.trim() === '' ? null : Number(v));
-  const dirty = toNum(win) !== snap.settings.match_win_points || toNum(halve) !== snap.settings.match_halve_points;
-  return (
-    <>
-      <Section title="Field-size rule" kicker="Commissioner-approved">
-        <p className="muted">Which players count toward the field size when choosing the 4- or 8-player points table?</p>
-        <div className="radio-row">
-          {(['starters', 'finishers'] as const).map((b) => (
-            <label key={b} className="radio">
-              <input
-                type="radio"
-                name="basis"
-                checked={snap.settings.field_size_basis === b}
-                onChange={() => act(() => repo.updateSettings({ field_size_basis: b }), 'Field-size rule saved.')}
-              />
-              {b === 'starters' ? 'Starters — everyone who teed off (finishers + DNF)' : 'Finishers — only players who completed 9 holes'}
-            </label>
-          ))}
-        </div>
-        <p className="fine">No-shows never count. Field sizes other than 4 or 8 can't be published until you decide how to score them.</p>
-      </Section>
-      <Section title="Match play points" kicker="Each player in the match earns these">
-        <div className="form pin-form">
-          <label>Win<input inputMode="decimal" placeholder="Not set" value={win} onChange={(x) => setWin(x.target.value)} /></label>
-          <label>Halve (tie)<input inputMode="decimal" placeholder="Not set" value={halve} onChange={(x) => setHalve(x.target.value)} /></label>
-          <button
-            className="btn btn-primary"
-            disabled={!dirty}
-            onClick={() => {
-              const w = toNum(win);
-              const h = toNum(halve);
-              if ((w != null && (!Number.isFinite(w) || w < 0)) || (h != null && (!Number.isFinite(h) || h < 0))) {
-                return void act(async () => { throw new Error('Points must be zero or more.'); });
-              }
-              void act(() => repo.updateSettings({ match_win_points: w, match_halve_points: h }), 'Match play points saved.');
-            }}
-          >
-            Save
-          </button>
-        </div>
-        <p className="fine">A loss earns 0. Match play results can't be published until both values are set.</p>
-      </Section>
-    </>
-  );
-}
-
 function Teams() {
   const { snap } = useApp();
-  const season = snap.settings.season_year;
-  const teams = snap.teams.filter((t) => t.season_year === season);
-  const [adding, setAdding] = useState(false);
-  const free = snap.players.filter((p) => p.active && !teamOf(snap.teams, season, p.id));
   return (
-    <Section
-      title="Season teams"
-      kicker={`Season ${season} · fixed 2-person teams · ${teams.length} of ${MAX_TEAMS}`}
-      actions={teams.length < MAX_TEAMS && !adding ? <button className="btn" onClick={() => setAdding(true)}>Add team</button> : undefined}
-    >
+    <Section title="Teams" kicker="4 permanent two-person teams">
       <div className="player-list">
-        {teams.map((t) => <TeamRow key={t.id} t={t} />)}
-        {adding && <TeamRow onDone={() => setAdding(false)} />}
-        {teams.length === 0 && !adding && <p className="muted">No teams yet. Teams are only needed for 2-person team and 2 vs 2 match events.</p>}
+        {[...snap.teams].sort((a, b) => a.team_number - b.team_number).map((t) => <TeamRow key={t.id} t={t} />)}
       </div>
-      {free.length > 0 && teams.length > 0 && <p className="fine">Not on a team: {free.map((p) => p.name).join(', ')}.</p>}
-      <p className="fine">Teams stay together all season and are used by every 2-person format (scramble, alternate shot, shamble, best ball, 2 vs 2 match play). Both teammates play the same day. 4-person formats use each day's group of four instead.</p>
+      <p className="fine">Teams stay together for all 5 events; golfers can't be swapped once play has started. Golfer A and B decide the default Event 5 pairings (A vs A, B vs B).</p>
     </Section>
   );
 }
 
-function TeamRow({ t, onDone }: { t?: Team; onDone?: () => void }) {
+function TeamRow({ t }: { t: Team }) {
   const { snap, repo, act } = useApp();
-  const season = snap.settings.season_year;
-  const [name, setName] = useState(t?.name ?? '');
-  const [a, setA] = useState(t?.player_a ?? '');
-  const [b, setB] = useState(t?.player_b ?? '');
-  const options = (current: string, other: string) =>
-    snap.players.filter((p) => p.active && p.id !== other && (p.id === current || !teamOf(snap.teams.filter((x) => x.id !== t?.id), season, p.id)));
-  const dirty = !t || name !== t.name || a !== t.player_a || b !== t.player_b;
-  const autoName = (x: string, y: string) => {
-    const n = (id: string) => snap.players.find((p) => p.id === id)?.name;
-    if (!name.trim() && x && y) setName(`${n(x)} & ${n(y)}`);
-  };
+  const [name, setName] = useState(t.name);
+  const [a, setA] = useState(t.player_a);
+  const [b, setB] = useState(t.player_b);
+  useEffect(() => { setName(t.name); setA(t.player_a); setB(t.player_b); }, [t]);
+  const dirty = name !== t.name || a !== t.player_a || b !== t.player_b;
+  const started = snap.cards.some((c) => c.team_id === t.id);
+  const opts = (p: Player) => <option key={p.id} value={p.id}>{p.name}</option>;
   return (
     <div className="team-row">
-      <input aria-label="Team name" placeholder="Team name" value={name} onChange={(e) => setName(e.target.value)} />
-      <select aria-label="First player" value={a} onChange={(e) => { setA(e.target.value); autoName(e.target.value, b); }}>
-        <option value="">Player…</option>
-        {options(a, b).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-      <select aria-label="Second player" value={b} onChange={(e) => { setB(e.target.value); autoName(a, e.target.value); }}>
-        <option value="">Player…</option>
-        {options(b, a).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
+      <input aria-label={`Team ${t.team_number} name`} value={name} onChange={(e) => setName(e.target.value)} />
+      <select aria-label={`${t.name} golfer A`} value={a} disabled={started} onChange={(e) => setA(e.target.value)}>{snap.players.map(opts)}</select>
+      <select aria-label={`${t.name} golfer B`} value={b} disabled={started} onChange={(e) => setB(e.target.value)}>{snap.players.map(opts)}</select>
+      <div className="row-actions">
+        {dirty && <button className="btn btn-primary" onClick={() => act(() => repo.saveTeam({ id: t.id, name, player_a: a, player_b: b }), 'Team saved.')}>Save</button>}
+      </div>
+    </div>
+  );
+}
+
+function Golfers() {
+  const { snap } = useApp();
+  return (
+    <Section title="Golfers" kicker="8 golfers">
+      <div className="player-list">{snap.players.map((p) => <GolferRow key={p.id} p={p} />)}</div>
+      <p className="fine">Handicaps were used only to build balanced teams. They are never used for scoring.</p>
+    </Section>
+  );
+}
+
+function GolferRow({ p }: { p: Player }) {
+  const { repo, act } = useApp();
+  const [name, setName] = useState(p.name);
+  const [idx, setIdx] = useState(p.handicap_index?.toString() ?? '');
+  useEffect(() => { setName(p.name); setIdx(p.handicap_index?.toString() ?? ''); }, [p]);
+  const dirty = name !== p.name || idx !== (p.handicap_index?.toString() ?? '');
+  return (
+    <div className="golfer-row">
+      <input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+      <input aria-label={`${p.name} handicap`} inputMode="decimal" placeholder="Hcp" value={idx} onChange={(e) => setIdx(e.target.value)} className="w-index" />
       <div className="row-actions">
         {dirty && (
-          <button
-            className="btn btn-primary"
-            onClick={async () => {
-              const ok = await act(() => repo.saveTeam({ id: t?.id, season_year: season, name: name.trim(), player_a: a, player_b: b }), t ? 'Team saved.' : 'Team added.');
-              if (ok) onDone?.();
-            }}
-          >
+          <button className="btn btn-primary" onClick={() => act(() => repo.savePlayer({ id: p.id, name, handicap_index: idx.trim() === '' ? null : Number(idx) }), 'Golfer saved.')}>
             Save
           </button>
         )}
-        {t && !dirty && <button className="btn btn-quiet" onClick={() => act(() => repo.deleteTeam(t.id), 'Team removed.')}>Remove</button>}
-        {!t && <button className="btn btn-quiet" onClick={onDone}>Cancel</button>}
       </div>
     </div>
   );
 }
 
-function Players() {
-  const { snap } = useApp();
-  const [adding, setAdding] = useState(false);
-  const active = snap.players.filter((p) => p.active).length;
+function Fees() {
+  const { snap, repo, act } = useApp();
+  const pot = potSummary(snap.settings.entry_fee, snap.players.length, snap.paidCount);
   return (
-    <Section title="Players" kicker={`${active} of 8 active`} actions={active < 8 && !adding ? <button className="btn" onClick={() => setAdding(true)}>Add player</button> : undefined}>
-      <div className="player-list">
-        {snap.players.map((p) => <PlayerRow key={p.id} p={p} />)}
-        {adding && <PlayerRow onDone={() => setAdding(false)} />}
-      </div>
-      <p className="fine">Use the official GHIN Handicap Index when available. Handicaps are captured for each event when you lock it, so update indexes before locking.</p>
+    <Section title="Entry fees" kicker={`${money(snap.settings.entry_fee)} per golfer · ${money(pot.collected)} of ${money(pot.expected)} collected`}>
+      <ul className="fee-list">
+        {snap.players.map((p) => {
+          const f = snap.fees.find((x) => x.player_id === p.id);
+          return (
+            <li key={p.id}>
+              <label className="radio">
+                <input type="checkbox" checked={!!f?.paid} onChange={(e) => act(() => repo.setFee(p.id, e.target.checked), e.target.checked ? `${p.name} marked paid.` : `${p.name} marked unpaid.`)} />
+                {p.name}
+              </label>
+              <span className="muted small">{f?.paid ? `Paid${f.paid_at ? ` ${new Date(f.paid_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'America/Chicago' })}` : ''}` : 'Not paid'}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <p className="fine">The public sees only the pot total, not who has paid.</p>
     </Section>
   );
 }
 
-function PlayerRow({ p, onDone }: { p?: Player; onDone?: () => void }) {
-  const { repo, act } = useApp();
-  const [name, setName] = useState(p?.name ?? '');
-  const [idx, setIdx] = useState(p?.handicap_index != null ? String(p.handicap_index) : '');
-  const [ghin, setGhin] = useState(p?.ghin_number ?? '');
-  const [source, setSource] = useState(p?.handicap_source ?? 'ghin');
-  const dirty = !p || name !== p.name || idx !== (p.handicap_index != null ? String(p.handicap_index) : '') || ghin !== (p.ghin_number ?? '') || source !== p.handicap_source;
-  const save = async () => {
-    const n = idx.trim() === '' ? null : Number(idx);
-    const ok = await act(
-      () => repo.savePlayer({ id: p?.id, name: name.trim(), handicap_index: n, ghin_number: ghin.trim() || null, handicap_source: source, active: p?.active ?? true }),
-      p ? 'Player saved.' : 'Player added.',
-    );
-    if (ok) onDone?.();
-  };
+function Settings() {
+  const { snap, repo, act } = useApp();
+  const [name, setName] = useState(snap.settings.league_name);
+  const [fee, setFee] = useState(String(snap.settings.entry_fee));
+  const [note, setNote] = useState(snap.settings.payout_note);
+  const dirty = name !== snap.settings.league_name || Number(fee) !== snap.settings.entry_fee || note !== snap.settings.payout_note;
   return (
-    <div className={`player-row ${p && !p.active ? 'dim' : ''}`}>
-      <input aria-label="Name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
-      <input aria-label="Handicap index" placeholder="Index" inputMode="decimal" value={idx} onChange={(e) => setIdx(e.target.value)} className="w-index" />
-      <select aria-label="Index source" value={source} onChange={(e) => setSource(e.target.value as Player['handicap_source'])}>
-        <option value="ghin">GHIN</option>
-        <option value="manual">Manual</option>
-      </select>
-      <input aria-label="GHIN number" placeholder="GHIN #" value={ghin} onChange={(e) => setGhin(e.target.value)} className="w-ghin" />
-      <div className="row-actions">
-        {dirty && <button className="btn btn-primary" onClick={save}>Save</button>}
-        {p && !dirty && (
-          <button className="btn btn-quiet" onClick={() => act(() => repo.savePlayer({ ...p, active: !p.active }), p.active ? 'Player deactivated.' : 'Player reactivated.')}>
-            {p.active ? 'Deactivate' : 'Reactivate'}
-          </button>
-        )}
-        {!p && <button className="btn btn-quiet" onClick={onDone}>Cancel</button>}
+    <Section title="League settings">
+      <div className="form grid">
+        <label className="span2">League name<input value={name} onChange={(e) => setName(e.target.value)} /></label>
+        <label>Entry fee ($)<input inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} /></label>
+        <label className="span2">Prize pot & payouts<textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></label>
       </div>
-    </div>
+      <button className="btn btn-primary" disabled={!dirty} onClick={() => act(() => repo.updateSettings({ league_name: name.trim(), entry_fee: Number(fee), payout_note: note.trim() }), 'Settings saved.')}>
+        Save settings
+      </button>
+    </Section>
+  );
+}
+
+function Password() {
+  const { repo, act } = useApp();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [again, setAgain] = useState('');
+  const mismatch = again !== '' && again !== next;
+  return (
+    <Section title="Your password" kicker="Changing it signs you out on every other device">
+      <form
+        className="form grid"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act(async () => {
+            await repo.changePassword(current, next);
+            setCurrent(''); setNext(''); setAgain('');
+          }, 'Password changed.');
+        }}
+      >
+        <label className="span2">Current password<input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></label>
+        <label>New password<input type="password" autoComplete="new-password" minLength={8} value={next} onChange={(e) => setNext(e.target.value)} /></label>
+        <label>New password again<input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} /></label>
+        {mismatch && <p className="fine span2">The new passwords don't match.</p>}
+        <div className="span2">
+          <button className="btn btn-primary" disabled={!current || next.length < 8 || next !== again}>Change password</button>
+        </div>
+      </form>
+    </Section>
   );
 }
 
@@ -277,37 +244,36 @@ export function AdminEvent({ n }: { n: number }) {
   if (!commissioner) return <SignIn />;
   const e = snap.events.find((x) => x.season_year === snap.settings.season_year && x.event_number === n);
   if (!e) return <p>Event not found.</p>;
-  const ss = eventSessions(snap, e);
+  const teams = [...snap.teams].sort((a, b) => a.team_number - b.team_number);
   return (
     <div className="stack">
       <header className="page-head">
         <p className="eyebrow"><a href="#/admin">League office</a> · Event {e.event_number} of 5</p>
-        <h1>{e.name}</h1>
+        <h1>{FORMAT_LABEL[e.format]}</h1>
         <div className="row gap">
-          <PhaseBadge phase={eventPhase(e, snap.sessions)} />
+          <PhaseBadge phase={eventPhase(e, snap.rounds)} />
           <a className="btn btn-quiet" href={`#/events/${e.event_number}`}>Public page</a>
         </div>
       </header>
       <Steps e={e} />
       <Setup e={e} />
-      <Sessions e={e} sessions={ss} />
-      <Groups e={e} sessions={ss} />
-      <LockStep e={e} sessions={ss} />
-      {e.status !== 'draft' && ss.map((s) => <Scoring key={s.id} e={e} s={s} />)}
-      {e.status !== 'draft' && <Finalize e={e} sessions={ss} />}
+      <TeeTimes e={e} />
+      {e.format === 'match_play' && <Pairings e={e} />}
+      <LockStep e={e} />
+      {e.status !== 'draft' && teams.map((t) => <TeamScores key={t.id} e={e} t={t} />)}
+      {e.status !== 'draft' && <Finalize e={e} />}
     </div>
   );
 }
 
 function Steps({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const ss = eventSessions(snap, e);
+  const rounds = snap.rounds.filter((r) => r.event_id === e.id);
   const steps = [
-    { label: 'Setup', done: !!e.course_name && ratingComplete(e) },
-    { label: 'Sessions', done: ss.length > 0 },
-    { label: 'Groups', done: snap.assignments.some((a) => a.event_id === e.id) },
+    { label: 'Course', done: !!e.course_name && !!e.tees },
+    { label: 'Tee times', done: rounds.length > 0 && rounds.every((r) => r.play_date) },
     { label: 'Lock', done: e.status !== 'draft' },
-    { label: 'Scores', done: ss.length > 0 && ss.every((s) => s.status === 'resolved') },
+    { label: 'Scores', done: rounds.length > 0 && rounds.every((r) => r.status === 'submitted') },
     { label: 'Publish', done: e.status === 'published' },
   ];
   return (
@@ -329,724 +295,365 @@ function Setup({ e }: { e: LeagueEvent }) {
   const { repo, act } = useApp();
   const locked = e.status !== 'draft';
   const init = () => ({
-    name: e.name, format: e.format, team_size: e.team_size, counting_scores: e.counting_scores, match_type: e.match_type,
-    hole_si: (e.hole_si ?? Array(9).fill(null)).map((v) => (v == null ? '' : String(v))),
     course_name: e.course_name, tees: e.tees,
-    par9: e.par9?.toString() ?? '', course_rating9: e.course_rating9?.toString() ?? '', slope9: e.slope9?.toString() ?? '',
+    par: (e.par ?? Array(18).fill(null)).map((v) => (v == null ? '' : String(v))),
     sim: { ...e.sim_settings },
   });
   const [f, setF] = useState(init);
   useEffect(() => setF(init()), [e]); // eslint-disable-line react-hooks/exhaustive-deps
-  const toNum = (s: string) => (s.trim() === '' ? null : Number(s));
-  const preview: LeagueEvent = { ...e, format: f.format, team_size: f.team_size, counting_scores: f.counting_scores, match_type: f.match_type };
-  const sizeChoice = f.format === 'scramble' || f.format === 'shamble' || f.format === 'best_ball';
-  const counting = f.format === 'shamble' || f.format === 'best_ball';
-  const maxK = f.team_size === 4 ? 3 : 2;
+  const parNums = f.par.map((v) => (v.trim() === '' ? null : Number(v)));
   const save = () =>
     act(
       () =>
         repo.updateEvent(e.id, {
-          name: f.name.trim() || e.name,
-          ...(locked ? {} : {
-            format: f.format,
-            team_size: f.format === 'alt_shot' ? 2 : f.team_size,
-            counting_scores: Math.min(f.counting_scores, maxK),
-            match_type: f.match_type,
-            hole_si: f.hole_si.every((v) => v.trim() === '') ? null : f.hole_si.map(toNum),
-            course_name: f.course_name.trim(), tees: f.tees.trim(),
-            par9: toNum(f.par9), course_rating9: toNum(f.course_rating9), slope9: toNum(f.slope9), sim_settings: f.sim,
-          }),
+          course_name: f.course_name.trim(), tees: f.tees.trim(),
+          par: parNums.every((v) => v == null) ? null : parNums, sim_settings: f.sim,
         }),
       'Event setup saved.',
     );
   return (
-    <Section title="Format, course & simulator" kicker="Step 1 · shared by both sessions">
-      {locked && <p className="locked-note">Locked. Format, course, tees, rating and simulator settings can't change now.</p>}
+    <Section title="Course & simulator" kicker="Step 1 · same for every team">
+      {locked && <p className="locked-note">Locked. Every team plays this course, these tees and these settings.</p>}
       <div className="form grid">
-        <label className="span2">Event name<input value={f.name} onChange={(x) => setF({ ...f, name: x.target.value })} /></label>
-        <label className="span2">Format
-          <select disabled={locked} value={f.format} onChange={(x) => setF({ ...f, format: x.target.value as EventFormat })}>
-            {(Object.keys(FORMAT_LABEL) as EventFormat[]).map((k) => <option key={k} value={k}>{FORMAT_LABEL[k]}</option>)}
-          </select>
-        </label>
-        {sizeChoice && (
-          <label>Team size
-            <select disabled={locked} value={f.team_size} onChange={(x) => setF({ ...f, team_size: Number(x.target.value) as 2 | 4 })}>
-              <option value={2}>2-person (season teams)</option>
-              <option value={4}>4-person (each day's group)</option>
-            </select>
-          </label>
-        )}
-        {counting && (
-          <label>Scores that count per hole
-            <select disabled={locked} value={Math.min(f.counting_scores, maxK)} onChange={(x) => setF({ ...f, counting_scores: Number(x.target.value) })}>
-              {Array.from({ length: maxK }, (_, i) => i + 1).map((k) => <option key={k} value={k}>Best {k}{k === f.team_size ? ' (all)' : ''}</option>)}
-            </select>
-          </label>
-        )}
-        {f.format === 'match_play' && (
-          <label>Matches
-            <select disabled={locked} value={f.match_type} onChange={(x) => setF({ ...f, match_type: x.target.value as MatchType })}>
-              <option value="singles">Singles, 1 vs 1</option>
-              <option value="fourball">2 vs 2 best ball (season teams)</option>
-            </select>
-          </label>
-        )}
-        <label className="span2">Simulator course<input disabled={locked} value={f.course_name} onChange={(x) => setF({ ...f, course_name: x.target.value })} placeholder="e.g. Pebble Beach — Front 9" /></label>
+        <label className="span2">Course<input disabled={locked} value={f.course_name} onChange={(x) => setF({ ...f, course_name: x.target.value })} placeholder="e.g. Pebble Beach Golf Links" /></label>
         <label>Tees<input disabled={locked} value={f.tees} onChange={(x) => setF({ ...f, tees: x.target.value })} /></label>
-        <label>9-hole par<input disabled={locked} inputMode="numeric" value={f.par9} onChange={(x) => setF({ ...f, par9: x.target.value })} /></label>
-        <label>9-hole course rating<input disabled={locked} inputMode="decimal" value={f.course_rating9} onChange={(x) => setF({ ...f, course_rating9: x.target.value })} /></label>
-        <label>9-hole slope<input disabled={locked} inputMode="numeric" value={f.slope9} onChange={(x) => setF({ ...f, slope9: x.target.value })} /></label>
         {SIM_FIELDS.map((s) => (
           <label key={s.key}>{s.label}
             <input disabled={locked} value={f.sim[s.key]} placeholder={s.placeholder} onChange={(x) => setF({ ...f, sim: { ...f.sim, [s.key]: x.target.value } })} />
           </label>
         ))}
       </div>
-      {isPerHole(preview) && (
-        <fieldset className="si-row" disabled={locked}>
-          <legend>Stroke index for holes 1–9 (the “Handicap” row on the course card)</legend>
-          {f.hole_si.map((v, i) => (
-            <label key={i}>{i + 1}
-              <input
-                inputMode="numeric"
-                aria-label={`Stroke index hole ${i + 1}`}
-                value={v}
-                onChange={(x) => setF({ ...f, hole_si: f.hole_si.map((y, j) => (j === i ? x.target.value.replace(/\D/g, '').slice(0, 2) : y)) })}
-              />
-            </label>
-          ))}
-        </fieldset>
-      )}
-      <p className="fine"><strong>{formatName(preview)}.</strong> {formatHelp(preview)} {allowanceText(preview)}</p>
-      <button className="btn btn-primary" onClick={save}>Save setup</button>
+      <fieldset className="par-row" disabled={locked}>
+        <legend>Par by hole (optional, shown on scorecards){parNums.every((v) => v != null) ? ` · ${total(parNums)}` : ''}</legend>
+        {f.par.map((v, i) => (
+          <label key={i}>{i + 1}
+            <input inputMode="numeric" aria-label={`Par hole ${i + 1}`} value={v}
+              onChange={(x) => setF({ ...f, par: f.par.map((y, j) => (j === i ? x.target.value.replace(/\D/g, '').slice(0, 1) : y)) })} />
+          </label>
+        ))}
+      </fieldset>
+      {!locked && <button className="btn btn-primary" onClick={save}>Save setup</button>}
     </Section>
   );
 }
 
-function formatHelp(e: LeagueEvent): string {
-  const size = entrySize(e);
-  if (e.format === 'individual') return 'Everyone plays their own ball on one combined leaderboard.';
-  const who = size === 2 ? 'The season’s 2-person teams play together, both on the same day.' : size === 4 ? 'Each day’s group of four is a team.' : 'You pair players into matches within each day.';
-  const how: Record<EventFormat, string> = {
-    individual: '',
-    scramble: 'Everyone hits, the team picks the best shot each time, one team score per hole.',
-    alt_shot: 'Partners alternate shots with one ball, one team score per hole.',
-    shamble: 'Everyone plays from the best drive, then their own ball; each player keeps a card.',
-    best_ball: 'Everyone plays their own ball and keeps a card.',
-    match_play: e.match_type === 'fourball' ? 'Each player keeps a card; the better net score on each hole is the team’s.' : 'Each player keeps a card; lower net score wins the hole.',
-  };
-  return `${who} ${how[e.format]}`;
-}
-
-function Sessions({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] }) {
-  const { repo, act } = useApp();
-  const s1 = sessions.find((s) => s.session_number === 1);
-  const s2 = sessions.find((s) => s.session_number === 2);
+function TeeTimes({ e }: { e: LeagueEvent }) {
+  const { snap } = useApp();
   return (
-    <Section title="Sessions" kicker="Step 2 · up to four players per day · Central time">
-      <SessionEditor e={e} n={1} s={s1} />
-      {s1 && (s2 ? (
-        <SessionEditor e={e} n={2} s={s2} />
-      ) : e.status === 'draft' ? (
-        <button className="btn" onClick={() => act(() => repo.saveSession(e.id, 2, addDays(s1.session_date, 1), s1.start_time), 'Day 2 added.')}>
-          Add Day 2 ({formatSessionDate(addDays(s1.session_date, 1))})
-        </button>
-      ) : null)}
-      <p className="fine">Eight players: four on Day 1, four the next day. Four or fewer: one session. Day 2 must be the calendar day after Day 1.</p>
+    <Section title="Tee times" kicker="Step 2 · each team plays separately · Central time">
+      {[...snap.teams].sort((a, b) => a.team_number - b.team_number).map((t) => <TeeTimeRow key={t.id} e={e} t={t} />)}
+      <p className="fine">Teams can be rescheduled any time before results are published.</p>
     </Section>
   );
 }
 
-function SessionEditor({ e, n, s }: { e: LeagueEvent; n: 1 | 2; s?: EventSession }) {
-  const { repo, act } = useApp();
-  const [date, setDate] = useState(s?.session_date ?? '');
-  const [time, setTime] = useState(s?.start_time ?? '18:30');
-  useEffect(() => {
-    setDate(s?.session_date ?? '');
-    setTime(s?.start_time ?? '18:30');
-  }, [s?.session_date, s?.start_time]);
+function TeeTimeRow({ e, t }: { e: LeagueEvent; t: Team }) {
+  const { snap, repo, act } = useApp();
+  const r = snap.rounds.find((x) => x.event_id === e.id && x.team_id === t.id);
+  const [date, setDate] = useState(r?.play_date ?? '');
+  const [time, setTime] = useState(r?.start_time ?? '18:30');
+  useEffect(() => { setDate(r?.play_date ?? ''); setTime(r?.start_time ?? '18:30'); }, [r?.play_date, r?.start_time]);
+  const dirty = date !== (r?.play_date ?? '') || (date && time !== (r?.start_time ?? ''));
   const published = e.status === 'published';
-  const dirty = !s || date !== s.session_date || time !== s.start_time;
   return (
     <div className="session-editor">
-      <strong>Day {n}</strong>
+      <strong className="team-label">{t.name}<span className="team-players">{teamPlayers(snap, t)}</span></strong>
       <label>Date<input type="date" value={date} disabled={published} onChange={(x) => setDate(x.target.value)} /></label>
       <label>Start<input type="time" value={time} disabled={published} onChange={(x) => setTime(x.target.value)} /></label>
-      {dirty && <button className="btn btn-primary" disabled={!date} onClick={() => act(() => repo.saveSession(e.id, n, date, time), `Day ${n} saved.`)}>Save</button>}
-      {s && !dirty && e.status === 'draft' && (
-        <button className="btn btn-quiet" onClick={() => act(() => repo.deleteSession(s.id), `Day ${n} removed.`)}>Remove</button>
-      )}
-      {s?.status === 'resolved' && <span className="badge badge-official">Complete</span>}
+      {dirty && <button className="btn btn-primary" onClick={() => act(() => repo.scheduleRound(e.id, t.id, date || null, date ? time : null), `${t.name} scheduled.`)}>Save</button>}
+      {r?.status === 'submitted' && <span className="badge badge-official">Submitted</span>}
     </div>
   );
 }
 
-function Groups({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] }) {
-  if (usesSeasonTeams(e)) return <TeamGroups e={e} sessions={sessions} />;
-  return <PlayerGroups e={e} sessions={sessions} />;
-}
-
-/** Scramble groups: teams go into a session as a pair, two teams per session. */
-function TeamGroups({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] }) {
+function Pairings({ e }: { e: LeagueEvent }) {
   const { snap, repo, act } = useApp();
+  const teams = [...snap.teams].sort((a, b) => a.team_number - b.team_number);
   const locked = e.status !== 'draft';
-  const mine = snap.assignments.filter((a) => a.event_id === e.id);
-  const teams = snap.teams.filter((t) => t.season_year === e.season_year);
-  const sessionOf = (t: Team) => mine.find((a) => a.player_id === t.player_a)?.session_id ?? mine.find((a) => a.player_id === t.player_b)?.session_id;
-  const unassigned = teams.filter((t) => !sessionOf(t));
-  const loose = mine.filter((a) => !teamOf(snap.teams, e.season_year, a.player_id));
-  const removeTeam = (t: Team) =>
-    act(async () => {
-      for (const a of mine.filter((x) => x.player_id === t.player_a || x.player_id === t.player_b)) await repo.unassign(a.id);
-    });
-  const moveTeam = (t: Team, to: string) =>
-    act(async () => {
-      for (const a of mine.filter((x) => x.player_id === t.player_a || x.player_id === t.player_b)) await repo.moveAssignment(a.id, to);
-    });
-  if (!sessions.length) {
-    return <Section title="Teams by day" kicker="Step 3"><p className="muted">Schedule Day 1 first.</p></Section>;
-  }
+  const pairs: [Team, Team][] = [];
+  for (let i = 0; i < teams.length; i++) for (let j = i + 1; j < teams.length; j++) pairs.push([teams[i], teams[j]]);
+  const swapOf = (x: Team, y: Team) =>
+    snap.pairings.find((p) => p.event_id === e.id && ((p.team_x === x.id && p.team_y === y.id) || (p.team_x === y.id && p.team_y === x.id)))?.swap ?? false;
+  const p = (id: string) => playerName(snap, id);
+  const count = new Map<string, number>();
+  for (const m of matchList(snap.teams, snap.pairings, e.id)) for (const id of [m.a, m.b]) count.set(id, (count.get(id) ?? 0) + 1);
   return (
-    <Section title="Teams by day" kicker={`Step 3 · ${formatName(e)} · two teams per session`}>
-      {locked && <p className="locked-note">Locked. Unlock before any scores are entered to change groups.</p>}
-      {teams.length === 0 && <p className="warn">No season teams yet. Add them under League office → Season teams.</p>}
-      <div className="groups">
-        {sessions.map((s) => {
-          const here = teams.filter((t) => sessionOf(t) === s.id);
-          const other = sessions.find((x) => x.id !== s.id);
-          const count = mine.filter((a) => a.session_id === s.id).length;
+    <Section title="Match pairings" kicker="Event 5 · each golfer plays one golfer from each other team">
+      {locked && <p className="locked-note">Locked with the event setup.</p>}
+      <ul className="pair-list">
+        {pairs.map(([x, y]) => {
+          const swap = swapOf(x, y);
           return (
-            <div key={s.id} className="group">
-              <div className="group-head">
-                <SessionLine s={s} />
-                <span className={`count ${count === MAX_PER_SESSION ? 'full' : ''}`}>{count}/{MAX_PER_SESSION}</span>
-              </div>
-              <ul>
-                {here.map((t) => (
-                  <li key={t.id}>
-                    <span>
-                      <strong>{teamName(t)}</strong>
-                      {teamPlayers(snap, t) && <><br /><span className="team-players">{teamPlayers(snap, t)}</span></>}
-                    </span>
-                    {!locked && (
-                      <span className="row-actions">
-                        {other && <button className="btn btn-quiet btn-sm" onClick={() => moveTeam(t, other.id)}>→ Day {other.session_number}</button>}
-                        <button className="btn btn-quiet btn-sm" aria-label={`Remove ${teamName(t)}`} onClick={() => removeTeam(t)}>✕</button>
-                      </span>
-                    )}
-                  </li>
-                ))}
-                {here.length === 0 && <li className="muted">Empty</li>}
-              </ul>
-            </div>
+            <li key={`${x.id}-${y.id}`}>
+              <span className="muted small">{x.name} vs {y.name}</span>
+              <select
+                aria-label={`${x.name} vs ${y.name} pairing`}
+                disabled={locked}
+                value={swap ? 'swap' : 'same'}
+                onChange={(ev) => act(() => repo.setPairing(e.id, x.id, y.id, ev.target.value === 'swap'), 'Pairing saved.')}
+              >
+                <option value="same">{p(x.player_a)} vs {p(y.player_a)} · {p(x.player_b)} vs {p(y.player_b)}</option>
+                <option value="swap">{p(x.player_a)} vs {p(y.player_b)} · {p(x.player_b)} vs {p(y.player_a)}</option>
+              </select>
+            </li>
           );
         })}
-      </div>
-      {loose.length > 0 && (
-        <div className="warn">
-          <p>Not on a team: {loose.map((a) => playerName(snap, a.player_id)).join(', ')}. Add them to a team or remove them from this event.</p>
-          {!locked && loose.map((a) => <button key={a.id} className="btn btn-quiet btn-sm" onClick={() => act(() => repo.unassign(a.id))}>Remove {playerName(snap, a.player_id)}</button>)}
-        </div>
-      )}
-      {!locked && unassigned.length > 0 && (
-        <div className="pool">
-          <p className="eyebrow">Teams not assigned</p>
-          {unassigned.map((t) => (
-            <div key={t.id} className="pool-row">
-              <span>{teamName(t)} {teamPlayers(snap, t) && <span className="team-players">({teamPlayers(snap, t)})</span>}</span>
-              <span className="row-actions">
-                {sessions.map((s) => (
-                  <button key={s.id} className="btn btn-sm" onClick={() => act(() => repo.assignTeam(e.id, s.id, t.id))}>Day {s.session_number}</button>
-                ))}
-              </span>
-            </div>
-          ))}
-          <p className="fine">Teams left unassigned aren't in this event and their players get zero points.</p>
-        </div>
-      )}
+      </ul>
+      <p className="fine">12 matches, 3 per golfer ({[...count.values()].every((c) => c === 3) ? 'every golfer has 3' : 'check the pairings'}). Matches are scored hole by hole from each golfer's own 18-hole round.</p>
     </Section>
   );
 }
 
-function PlayerGroups({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] }) {
+function LockStep({ e }: { e: LeagueEvent }) {
   const { snap, repo, act } = useApp();
-  const locked = e.status !== 'draft';
-  const singles = e.format === 'match_play' && e.match_type === 'singles';
-  const mine = snap.assignments.filter((a) => a.event_id === e.id);
-  const unassigned = snap.players.filter((p) => p.active && !mine.some((a) => a.player_id === p.id));
-  if (!sessions.length) {
-    return <Section title="Groups" kicker="Step 3"><p className="muted">Schedule Day 1 first.</p></Section>;
-  }
-  return (
-    <Section title="Groups" kicker={`Step 3 · ${mine.length} assigned · one session per player`}>
-      {locked && <p className="locked-note">Locked. Unlock before any scores are entered to change groups.</p>}
-      {entrySize(e) === 4 && <p className="muted">{formatName(e)}: each day's group of four is one team.</p>}
-      {singles && <p className="muted">Match play singles: put two players in Match 1 and two in Match 2 for each day.</p>}
-      <div className="groups">
-        {sessions.map((s) => {
-          const g = mine.filter((a) => a.session_id === s.id);
-          const other = sessions.find((x) => x.id !== s.id);
-          return (
-            <div key={s.id} className="group">
-              <div className="group-head">
-                <SessionLine s={s} />
-                <span className={`count ${g.length === MAX_PER_SESSION ? 'full' : ''}`}>{g.length}/{MAX_PER_SESSION}</span>
-              </div>
-              <ul>
-                {g.map((a) => (
-                  <li key={a.id}>
-                    <span>{playerName(snap, a.player_id)}</span>
-                    {singles && (
-                      <span className="slot-pick" role="group" aria-label={`${playerName(snap, a.player_id)} match`}>
-                        {([1, 2] as const).map((slot) => (
-                          <button
-                            key={slot}
-                            className={`btn btn-sm ${a.match_slot === slot ? 'btn-primary' : 'btn-quiet'}`}
-                            disabled={locked}
-                            aria-pressed={a.match_slot === slot}
-                            onClick={() => act(() => repo.setMatchSlot(a.id, slot))}
-                          >
-                            Match {slot}
-                          </button>
-                        ))}
-                      </span>
-                    )}
-                    {!locked && (
-                      <span className="row-actions">
-                        {other && <button className="btn btn-quiet btn-sm" onClick={() => act(() => repo.moveAssignment(a.id, other.id))}>→ Day {other.session_number}</button>}
-                        <button className="btn btn-quiet btn-sm" aria-label={`Remove ${playerName(snap, a.player_id)}`} onClick={() => act(() => repo.unassign(a.id))}>✕</button>
-                      </span>
-                    )}
-                  </li>
-                ))}
-                {g.length === 0 && <li className="muted">Empty</li>}
-              </ul>
-            </div>
-          );
-        })}
-      </div>
-      {!locked && unassigned.length > 0 && (
-        <div className="pool">
-          <p className="eyebrow">Not assigned</p>
-          {unassigned.map((p) => (
-            <div key={p.id} className="pool-row">
-              <span>{p.name}</span>
-              <span className="row-actions">
-                {sessions.map((s) => (
-                  <button key={s.id} className="btn btn-sm" onClick={() => act(() => repo.assign(e.id, s.id, p.id))}>
-                    Day {s.session_number}
-                  </button>
-                ))}
-              </span>
-            </div>
-          ))}
-          <p className="fine">Players left unassigned aren't in this event and get zero points.</p>
-        </div>
-      )}
-    </Section>
-  );
-}
-
-function LockStep({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] }) {
-  const { snap, repo, act } = useApp();
-  const mine = snap.assignments.filter((a) => a.event_id === e.id);
-  const problems = e.status === 'draft' ? lockProblems(e, snap.sessions, snap.assignments, snap.players, snap.teams) : [];
-  const first = sessions[0];
-  const start = first ? leagueInstant(first.session_date, first.start_time) : null;
+  const rounds = roundsFor(snap, e.id);
+  const first = rounds.find((r) => r.play_date);
+  const start = first?.play_date ? leagueInstant(first.play_date, first.start_time ?? '00:00') : null;
   const late = e.status === 'draft' && start != null && Date.now() >= start.getTime();
-  const touched = (r: { status: ResultStatus; hole_scores: (number | null)[] }) => r.status !== 'pending' || r.hole_scores.some((h) => h != null);
-  const anyScores =
-    snap.scores.some((r) => mine.some((a) => a.id === r.assignment_id) && touched(r)) ||
-    snap.entryScores.some((r) => snap.entries.some((x) => x.id === r.entry_id && x.event_id === e.id) && touched(r));
-  const rows = mine
-    .map((a) => {
-      const p = snap.players.find((x) => x.id === a.player_id)!;
-      const day = sessions.find((s) => s.id === a.session_id)?.session_number;
-      const preview = e.status === 'draft' && p.handicap_index != null && ratingComplete(e) ? strokesReceived(p.handicap_index, e) : null;
-      return {
-        a, p, day,
-        index: e.status === 'draft' ? p.handicap_index : a.index_used,
-        ch: e.status === 'draft' ? preview?.courseHandicap ?? null : a.course_handicap,
-        strokes: e.status === 'draft' ? preview?.strokes ?? null : a.strokes,
-      };
-    })
-    .sort((x, y) => (x.day ?? 0) - (y.day ?? 0) || x.p.name.localeCompare(y.p.name));
-
+  const problems = [
+    ...(!e.course_name.trim() ? ['Choose the course.'] : []),
+    ...(!e.tees.trim() ? ['Choose the tees.'] : []),
+  ];
+  const touched = snap.cards.some((c) => c.event_id === e.id && (c.status !== 'pending' || c.hole_scores.some((h) => h != null)));
   return (
-    <Section title={e.status === 'draft' ? 'Lock setup & confirm handicaps' : 'Handicaps confirmed'} kicker="Step 4 · before the first session starts">
-      {start && e.status === 'draft' && (
-        <p className={late ? 'warn' : 'muted'}>
-          {late ? 'Day 1 has already started. ' : ''}Lock before Day 1 tees off: {formatSessionDate(first!.session_date)} at {formatStartTime(first!.start_time)} Central. Scores can't be entered until the event is locked.
-        </p>
-      )}
-      {e.format !== 'individual' && rows.length > 0 && <EntryHandicaps e={e} />}
-      {e.format === 'individual' && rows.length > 0 && (
-        <div className="table-wrap">
-          <table className="board">
-            <thead>
-              <tr>
-                <th scope="col">Player</th><th scope="col">Day</th><th scope="col" className="num">Index</th>
-                <th scope="col" className="num">9-hole CH</th><th scope="col" className="num">80% strokes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.a.id}>
-                  <td>{r.p.name}{r.p.handicap_source === 'manual' && <span className="note"> manual</span>}</td>
-                  <td>{r.day}</td>
-                  <td className="num">{r.index ?? '—'}</td>
-                  <td className="num">{r.ch != null ? r.ch.toFixed(2) : '—'}</td>
-                  <td className="num led">{r.strokes ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+    <Section title={e.status === 'draft' ? 'Lock the setup' : 'Setup locked'} kicker="Step 3 · before the first team plays">
       {e.status === 'draft' ? (
         <>
+          {first?.play_date && (
+            <p className={late ? 'warn' : 'muted'}>
+              {late ? 'The first team has already started. ' : ''}Lock before {teamName(snap, first.team_id)} tees off: {formatSessionDate(first.play_date)}{first.start_time ? ` at ${formatStartTime(first.start_time)}` : ''} Central. Scores can't be entered until the event is locked.
+            </p>
+          )}
           {problems.length > 0 && <ul className="problems">{problems.map((p) => <li key={p}>{p}</li>)}</ul>}
           <button
             className="btn btn-primary"
             disabled={problems.length > 0}
             onClick={() => {
-              if (confirm('Lock the course, tees and simulator settings, and confirm these handicap strokes for every assigned player?')) {
-                void act(() => repo.lockEvent(e.id), 'Event locked. Handicaps confirmed.');
-              }
+              if (confirm('Lock the course, tees and simulator settings for every team?')) void act(() => repo.lockEvent(e.id), 'Event locked. Scorecards are ready.');
             }}
           >
-            Lock setup & confirm handicaps
+            Lock setup
           </button>
         </>
       ) : (
         <p className="fine">
-          Confirmed {e.locked_at ? new Date(e.locked_at).toLocaleString('en-US', { timeZone: 'America/Chicago', dateStyle: 'medium', timeStyle: 'short' }) : ''} Central.
-          {e.status === 'locked' && !anyScores && (
-            <> <button className="btn btn-quiet btn-sm" onClick={() => act(() => repo.unlockEvent(e.id), 'Event unlocked.')}>Unlock</button></>
-          )}
+          Locked {e.locked_at ? new Date(e.locked_at).toLocaleString('en-US', { timeZone: 'America/Chicago', dateStyle: 'medium', timeStyle: 'short' }) : ''} Central.
+          {e.status === 'locked' && !touched && <> <button className="btn btn-quiet btn-sm" onClick={() => act(() => repo.unlockEvent(e.id), 'Event unlocked.')}>Unlock</button></>}
         </p>
       )}
     </Section>
   );
 }
 
-/** Team / match handicaps: a preview before locking, the confirmed numbers after. */
-function EntryHandicaps({ e }: { e: LeagueEvent }) {
-  const { snap } = useApp();
-  const ch = (pid: string) => {
-    const p = snap.players.find((x) => x.id === pid);
-    return p?.handicap_index != null ? lockedCourseHandicap(p.handicap_index, e) : null;
-  };
-  const lines =
-    e.status === 'draft'
-      ? planEntries(e, snap, ch).map((pe) => ({ key: pe.key, session_id: pe.session_id, team_id: pe.team_id, match_slot: pe.match_slot, strokes: pe.strokes, members: pe.members }))
-      : snap.entries
-          .filter((x) => x.event_id === e.id)
-          .map((x) => ({ key: x.id, session_id: x.session_id, team_id: x.team_id, match_slot: x.match_slot, strokes: x.strokes, members: snap.entryMembers.filter((m) => m.entry_id === x.id) }));
-  const day = (sid: string) => snap.sessions.find((s) => s.id === sid)?.session_number ?? 0;
-  const sorted = [...lines].sort((a, b) => day(a.session_id) - day(b.session_id) || (a.match_slot ?? 0) - (b.match_slot ?? 0));
-  const teamCard = isTeamCard(e);
-  return (
-    <div className="table-wrap">
-      <table className="board">
-        <thead>
-          <tr>
-            <th scope="col">{e.format === 'match_play' ? 'Match side' : 'Team'}</th>
-            <th scope="col">Day</th>
-            <th scope="col">{teamCard ? '9-hole course handicaps' : 'Course handicap → strokes'}</th>
-            {teamCard && <th scope="col" className="num">Team strokes</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {sorted.map((l) => (
-            <tr key={l.key}>
-              <td>
-                {entryName(snap, l, l.members.map((m) => m.player_id))}
-                {e.format === 'match_play' && e.match_type === 'singles' && <span className="note"> match {l.match_slot}</span>}
-              </td>
-              <td>{day(l.session_id)}</td>
-              <td className="muted small">
-                {l.members.map((m) => `${playerName(snap, m.player_id)} ${m.course_handicap.toFixed(2)}${teamCard ? '' : ` → ${m.playing_handicap}`}`).join(' · ')}
-              </td>
-              {teamCard && <td className="num led">{l.strokes ?? '—'}</td>}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="fine">{allowanceText(e)}</p>
-    </div>
-  );
-}
+// ---------------------------------------------------------------------------
+// Scorecards
+// ---------------------------------------------------------------------------
+type Draft = { holes: (number | null)[]; status: CardStatus; dirty: boolean };
 
-type Row = { holes: (number | null)[]; status: ResultStatus; dirty: boolean };
-
-/** One scorecard line: a player (individual) or a team (scramble). */
-interface CardLine {
-  key: string;
-  label: string;
-  sub?: string;
-  strokes: number | null;
-  holes: (number | null)[];
-  status: ResultStatus;
-}
-
-function Scoring({ e, s }: { e: LeagueEvent; s: EventSession }) {
-  const { snap, repo } = useApp();
-  const teamCard = isTeamCard(e);
-  const lines: CardLine[] = useMemo(() => {
-    if (teamCard) {
-      return snap.entries
-        .filter((x) => x.event_id === e.id && x.session_id === s.id)
-        .map((x) => {
-          const t = snap.teams.find((y) => y.id === x.team_id);
-          const members = snap.entryMembers.filter((m) => m.entry_id === x.id).map((m) => m.player_id);
-          const sc = snap.entryScores.find((r) => r.entry_id === x.id);
-          return {
-            key: x.id,
-            label: entryName(snap, x, members),
-            sub: t ? teamPlayers(snap, t) ?? undefined : members.map((pid) => playerName(snap, pid)).join(', '),
-            strokes: x.strokes,
-            holes: sc?.hole_scores ?? Array(9).fill(null),
-            status: sc?.status ?? 'pending',
-          };
-        })
-        .sort((a, b) => a.label.localeCompare(b.label));
-    }
-    return snap.assignments
-      .filter((a) => a.session_id === s.id)
-      .map((a) => {
-        const sc = snap.scores.find((r) => r.assignment_id === a.id);
-        const member = snap.entryMembers.find((m) => m.player_id === a.player_id && snap.entries.some((x) => x.id === m.entry_id && x.event_id === e.id));
-        return {
-          key: a.id,
-          label: playerName(snap, a.player_id),
-          // Per-hole formats: show the strokes this player gets over the 9 holes.
-          strokes: e.format === 'individual' ? a.strokes : member?.playing_handicap ?? null,
-          holes: sc?.hole_scores ?? Array(9).fill(null),
-          status: sc?.status ?? 'pending',
-        };
-      })
-      .sort((a, b) => a.label.localeCompare(b.label));
-  }, [snap, s.id, e.id, e.format, teamCard]);
-  const save = (key: string, holes: (number | null)[], status: ResultStatus) =>
-    teamCard ? repo.saveEntryScore(key, holes, status) : repo.saveScore(key, holes, status);
-  return <ScoreCard e={e} s={s} lines={lines} save={save} unit={teamCard ? 'team' : 'player'} />;
-}
-
-function ScoreCard({
-  e, s, lines, save, unit,
-}: {
-  e: LeagueEvent;
-  s: EventSession;
-  lines: CardLine[];
-  save: (key: string, holes: (number | null)[], status: ResultStatus) => Promise<void>;
-  unit: 'player' | 'team';
-}) {
+function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
   const { snap, repo, act, toast } = useApp();
-  const fromServer = () => Object.fromEntries(lines.map((l) => [l.key, { holes: l.holes, status: l.status, dirty: false } as Row]));
-  const [rows, setRows] = useState<Record<string, Row>>(fromServer);
+  const cards = useMemo(
+    () => snap.cards.filter((c) => c.event_id === e.id && c.team_id === t.id).sort((a, b) => (a.player_id === t.player_a ? -1 : b.player_id === t.player_a ? 1 : 0)),
+    [snap, e.id, t],
+  );
+  const round = snap.rounds.find((r) => r.event_id === e.id && r.team_id === t.id);
+  const fromServer = () => Object.fromEntries(cards.map((c) => [c.id, { holes: c.hole_scores, status: c.status, dirty: false } as Draft]));
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(fromServer);
   useEffect(() => {
-    // Keep unsaved edits; refresh everything else from the database.
-    setRows((cur) => {
+    setDrafts((cur) => {
       const fresh = fromServer();
       for (const k of Object.keys(fresh)) if (cur[k]?.dirty) fresh[k] = cur[k];
       return fresh;
     });
   }, [snap]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const editable = e.status === 'locked' && s.status === 'scheduled';
-  const perHole = isPerHole(e);
-  const dirtyIds = Object.keys(rows).filter((k) => rows[k].dirty);
-  const labelOf = (k: string) => lines.find((l) => l.key === k)?.label ?? '';
+  const submitted = round?.status === 'submitted';
+  const editable = e.status === 'locked' && !submitted;
+  const dirtyIds = Object.keys(drafts).filter((k) => drafts[k].dirty);
+  const label = (c: Card) => (c.player_id ? playerName(snap, c.player_id) : `${t.name} (team card)`);
 
-  const setHole = (id: string, i: number, v: string) => {
-    setRows((cur) => {
-      const r = cur[id];
-      const holes = [...r.holes];
+  const setHole = (id: string, i: number, v: string) =>
+    setDrafts((cur) => {
+      const d = cur[id];
+      const holes = [...d.holes];
       const n = v.trim() === '' ? null : Number(v);
       holes[i] = n != null && Number.isFinite(n) ? Math.trunc(n) : null;
-      let status = r.status;
+      let status = d.status;
       const played = holesPlayed(holes);
-      if (played === 9 && (status === 'pending' || status === 'dnf')) status = 'completed';
-      if (played < 9 && status === 'completed') status = 'pending';
+      if (played === 18 && (status === 'pending' || status === 'dnf')) status = 'completed';
+      if (played < 18 && status === 'completed') status = 'pending';
       if (played > 0 && status === 'dna') status = 'pending';
       return { ...cur, [id]: { holes, status, dirty: true } };
     });
-  };
-  const setStatus = (id: string, status: ResultStatus) =>
-    setRows((cur) => ({ ...cur, [id]: { ...cur[id], status, holes: status === 'dna' ? Array(9).fill(null) : cur[id].holes, dirty: true } }));
+  const setStatus = (id: string, status: CardStatus) =>
+    setDrafts((cur) => ({ ...cur, [id]: { ...cur[id], status, holes: status === 'dna' ? Array(18).fill(null) : cur[id].holes, dirty: true } }));
 
-  const saveAll = async (ids = dirtyIds) => {
-    if (!ids.length) return true;
+  const saveAll = async () => {
     let ok = true;
-    for (const id of ids) {
-      const r = rows[id];
+    for (const id of dirtyIds) {
+      const d = drafts[id];
       try {
-        await save(id, r.holes, r.status);
-        setRows((cur) => ({ ...cur, [id]: { ...cur[id], dirty: false } }));
+        await repo.saveCard(id, d.holes, d.status);
+        setDrafts((cur) => ({ ...cur, [id]: { ...cur[id], dirty: false } }));
       } catch (err) {
         ok = false;
-        toast(`${labelOf(id)}: ${(err as Error).message}`, 'error');
+        toast(`${label(cards.find((c) => c.id === id)!)}: ${(err as Error).message}`, 'error');
       }
     }
-    await act(async () => {}, ok ? `Day ${s.session_number} scores saved.` : undefined);
+    if (dirtyIds.length) await act(async () => {}, ok ? `${t.name} scores saved.` : undefined);
     return ok;
   };
 
   return (
     <Section
-      title={`Day ${s.session_number} ${unit === 'team' ? 'team scores' : 'scores'}`}
-      kicker={`Step 5 · ${formatSessionDate(s.session_date)} · private until published`}
-      actions={s.status === 'resolved' ? <span className="badge badge-official">Day complete</span> : undefined}
+      title={`${t.name} scores`}
+      kicker={`Step 4 · ${teamPlayers(snap, t)} · ${round?.play_date ? formatSessionDate(round.play_date) : 'not scheduled'} · private until published`}
+      actions={submitted ? <span className="badge badge-official">Submitted</span> : undefined}
     >
-      <div className="table-wrap">
-        <table className="scorecard">
-          <thead>
-            <tr>
-              <th scope="col">{unit === 'team' ? 'Team' : 'Player'}</th>
-              {Array.from({ length: 9 }, (_, i) => <th key={i} scope="col" className="num">{i + 1}</th>)}
-              <th scope="col" className="num">Gross</th><th scope="col" className="num">Hcp</th><th scope="col" className="num">Net</th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lines.map((l) => {
-              const r = rows[l.key];
-              if (!r) return null;
-              const played = holesPlayed(r.holes);
-              const gross = played ? grossOf(r.holes) : null;
-              return (
-                <tr key={l.key} className={r.dirty ? 'unsaved' : ''}>
-                  <th scope="row">
-                    {l.label}
-                    {l.sub && <span className="team-players"><br />{l.sub}</span>}
-                  </th>
-                  {r.holes.map((h, i) => (
-                    <td key={i}>
+      {cards.map((c) => {
+        const d = drafts[c.id];
+        if (!d) return null;
+        const out = d.holes.slice(0, 9);
+        const inn = d.holes.slice(9);
+        const sub = (h: (number | null)[]) => (holesPlayed(h) ? total(h) : '—');
+        return (
+          <div key={c.id} className={`card18 ${d.dirty ? 'unsaved' : ''}`}>
+            <div className="card18-head">
+              <strong>{label(c)}</strong>
+              <span className="muted small">Out {sub(out)} · In {sub(inn)} · <span className="led">Total {holesPlayed(d.holes) ? total(d.holes) : '—'}</span></span>
+              <select aria-label={`${label(c)} status`} disabled={!editable} value={d.status} onChange={(x) => setStatus(c.id, x.target.value as CardStatus)}>
+                <option value="pending">In progress</option>
+                <option value="completed" disabled={holesPlayed(d.holes) < 18}>Completed</option>
+                <option value="dnf">Did not finish</option>
+                <option value="dna">Did not play</option>
+              </select>
+            </div>
+            {[0, 9].map((startHole) => (
+              <div key={startHole} className="holes9">
+                {d.holes.slice(startHole, startHole + 9).map((h, k) => {
+                  const i = startHole + k;
+                  return (
+                    <label key={i}>
+                      <span>{i + 1}{e.par?.[i] ? <em> p{e.par[i]}</em> : null}</span>
                       <input
                         className="hole"
                         inputMode="numeric"
-                        aria-label={`${l.label} hole ${i + 1}`}
-                        disabled={!editable || r.status === 'dna'}
+                        aria-label={`${label(c)} hole ${i + 1}`}
+                        disabled={!editable || d.status === 'dna'}
                         value={h ?? ''}
-                        onChange={(x) => setHole(l.key, i, x.target.value)}
+                        onChange={(x) => setHole(c.id, i, x.target.value)}
                       />
-                    </td>
-                  ))}
-                  <td className="num">{gross ?? '—'}</td>
-                  <td className="num">{l.strokes}</td>
-                  <td className="num led">{perHole ? '' : r.status === 'completed' && gross != null ? gross - (l.strokes ?? 0) : '—'}</td>
-                  <td>
-                    <select aria-label={`${l.label} status`} disabled={!editable} value={r.status} onChange={(x) => setStatus(l.key, x.target.value as ResultStatus)}>
-                      <option value="pending">In progress</option>
-                      <option value="completed" disabled={played < 9}>Completed</option>
-                      <option value="dnf">Did not finish</option>
-                      <option value="dna">Did not attend</option>
-                    </select>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        );
+      })}
       <div className="row gap">
         {editable && (
           <>
-            <button className="btn btn-primary" disabled={!dirtyIds.length} onClick={() => saveAll()}>
+            <button className="btn btn-primary" disabled={!dirtyIds.length} onClick={saveAll}>
               {dirtyIds.length ? `Save scores (${dirtyIds.length})` : 'All scores saved'}
             </button>
             <button
               className="btn"
               onClick={async () => {
                 if (!(await saveAll())) return;
-                await act(() => repo.resolveSession(s.id), `Day ${s.session_number} marked complete.`);
+                await act(() => repo.submitRound(e.id, t.id), `${t.name} submitted.`);
               }}
             >
-              Mark Day {s.session_number} complete
+              Submit {t.name}
             </button>
           </>
         )}
-        {s.status === 'resolved' && e.status === 'locked' && (
-          <button className="btn btn-quiet" onClick={() => act(() => repo.reopenSession(s.id), `Day ${s.session_number} reopened.`)}>Reopen Day {s.session_number}</button>
+        {submitted && e.status === 'locked' && (
+          <button className="btn btn-quiet" onClick={() => act(() => repo.reopenRound(e.id, t.id), `${t.name} reopened.`)}>Reopen {t.name}</button>
         )}
       </div>
-      <p className="fine">
-        {unit === 'team' ? 'Enter one team score per hole. ' : perHole ? 'Enter each player’s own gross score; strokes are applied hole by hole when results are worked out (Hcp = strokes over 9 holes). ' : ''}Scores save to the league database, so you can sign out after Day 1 and pick up on Day 2. Completed requires all 9 holes.
-      </p>
+      <p className="fine">Gross scores, no handicaps. Scores save to the league and stay private until every team has played and results are published.</p>
     </Section>
   );
 }
 
-function Finalize({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] }) {
+// ---------------------------------------------------------------------------
+// Results, ties and publishing
+// ---------------------------------------------------------------------------
+function Finalize({ e }: { e: LeagueEvent }) {
   const { snap, repo, act } = useApp();
-  const out = computeOutcome(snap, e.id);
+  const out = eventOutcome(snap, e);
   const match = e.format === 'match_play';
-  const team = e.format !== 'individual' && !match;
-  const label = (key: string, players: string[]) => {
-    if (e.format === 'individual') return playerName(snap, key);
-    const en = snap.entries.find((x) => x.id === key);
-    return en ? entryName(snap, en, players) : '';
+  const [orders, setOrders] = useState<Record<string, number>>({});
+  useEffect(() => {
+    setOrders(Object.fromEntries(snap.tieOrders.filter((o) => o.event_id === e.id).map((o) => [o.team_id, o.tiebreak])));
+  }, [snap, e.id]);
+  const ord = (n: number) => ['1st', '2nd', '3rd', '4th'][n - 1];
+  const saveRuling = () => {
+    const order = Object.entries(orders).map(([team_id, tiebreak]) => ({ team_id, tiebreak }));
+    return act(() => repo.setTieOrder(e.id, order), 'Tiebreak ruling saved.');
   };
-  const openDays = sessions.filter((s) => s.status !== 'resolved');
-  const blockers = [...openDays.map((s) => `Mark Day ${s.session_number} complete.`), ...out.blockers];
+  const rulingDirty = out.ties.some((t) =>
+    t.team_ids.some((id) => (snap.tieOrders.find((o) => o.event_id === e.id && o.team_id === id)?.tiebreak ?? null) !== (orders[id] ?? null)),
+  );
   return (
-    <Section title={e.status === 'published' ? 'Official results' : 'Finalize & publish'} kicker={`Step 6 · ${formatName(e)}`}>
-      {!match && (
-        <p className="muted">
-          {out.field}-player field (counting {snap.settings.field_size_basis}).
-          {team && ' Each finishing team covers as many places as it has players; every teammate gets the average of those places.'}
-        </p>
-      )}
-      {match ? (
-        <ul className="match-list">
-          {out.matches.map((m) => {
-            const name = (id: string) => label(id, snap.entryMembers.filter((x) => x.entry_id === id).map((x) => x.player_id));
-            const verdict = !m.complete ? 'In progress' : m.winner ? `${name(m.winner)} ${m.forfeit ? 'by forfeit' : `${m.margin} up`}` : 'Halved';
-            return (
-              <li key={`${m.session_number}-${m.match_slot}`}>
-                <span className="muted small">Day {m.session_number}{e.match_type === 'singles' ? ` · Match ${m.match_slot}` : ''}</span>
-                <strong>{name(m.a)} vs {name(m.b)}</strong>
-                <span className="led">{verdict}</span>
-              </li>
-            );
-          })}
-          {out.matches.length === 0 && <li className="muted">No matches yet.</li>}
-        </ul>
-      ) : (
-        <div className="table-wrap">
-          <table className="board">
-            <thead>
-              <tr>
-                <th scope="col">Pos</th><th scope="col">{team ? 'Team' : 'Player'}</th><th scope="col">Day</th>
-                <th scope="col" className="num">Net</th><th scope="col" className="num">{team ? 'Pts each' : 'Pts'}</th>
+    <Section title={e.status === 'published' ? 'Official results' : 'Results & publish'} kicker={`Step 5 · ${match ? 'team match points, most wins' : 'gross, lowest wins'}`}>
+      <div className="table-wrap">
+        <table className="board">
+          <thead>
+            <tr><th scope="col">Pos</th><th scope="col">Team</th><th scope="col" className="num">{match ? 'Match pts' : 'Score'}</th><th scope="col" className="num">Pts</th></tr>
+          </thead>
+          <tbody>
+            {out.results.map((r) => (
+              <tr key={r.team_id} className={r.completed ? '' : 'dim'}>
+                <td className="rank">{pos(r.position, r.tied && !out.ties.find((t) => t.team_ids.includes(r.team_id))?.ruled)}</td>
+                <td>{teamName(snap, r.team_id)}{r.tied && <span className="note"> tied</span>}</td>
+                <td className="num">{r.completed ? fmt(r.score) : out.scores.find((s) => s.team_id === r.team_id)?.resolved ? 'No score' : '…'}</td>
+                <td className="num led">{out.blockers.length ? '—' : r.points}</td>
               </tr>
-            </thead>
-            <tbody>
-              {out.rows.map((r) => (
-                <tr key={r.key} className={r.status !== 'completed' ? 'dim' : ''}>
-                  <td className="rank">{r.status === 'completed' ? pos(r.position, r.tied) : r.status === 'pending' ? '…' : r.status.toUpperCase()}</td>
-                  <td>{label(r.key, r.player_ids)}</td>
-                  <td>{r.session_number}</td>
-                  <td className="num">{r.net ?? '—'}</td>
-                  <td className="num led">{out.blockers.length ? '—' : pts(r.points)}</td>
-                </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {match && <MatchPreview e={e} />}
+
+      {out.ties.length > 0 && e.status !== 'published' && (
+        <div className="tie-box">
+          <p className="eyebrow">Tiebreak ruling</p>
+          {out.ties.map((t) => (
+            <div key={t.team_ids.join()} className="tie-group">
+              <p>
+                {t.team_ids.map((id) => teamName(snap, id)).join(' and ')} are {t.places.length === out.results.length ? 'level' : `tied for ${t.places.map(ord).join('–')}`}
+                {out.scores.find((s) => s.team_id === t.team_ids[0])?.score == null ? ' (no complete score)' : ''}. Set their finishing order:
+              </p>
+              {t.team_ids.map((id) => (
+                <label key={id} className="tie-pick">
+                  {teamName(snap, id)}
+                  <select
+                    aria-label={`${teamName(snap, id)} tiebreak place`}
+                    value={orders[id] ?? ''}
+                    onChange={(x) => setOrders((cur) => ({ ...cur, [id]: Number(x.target.value) }))}
+                  >
+                    <option value="">Choose…</option>
+                    {t.places.map((p, i) => <option key={p} value={i + 1}>{ord(p)}</option>)}
+                  </select>
+                </label>
               ))}
-            </tbody>
-          </table>
+            </div>
+          ))}
+          <button className="btn" disabled={!rulingDirty} onClick={saveRuling}>Save ruling</button>
         </div>
       )}
+
       {e.status === 'locked' && (
         <>
-          {blockers.length > 0 && <ul className="problems">{blockers.map((b) => <li key={b}>{b}</li>)}</ul>}
+          {out.blockers.length > 0 && <ul className="problems">{out.blockers.map((b) => <li key={b}>{b}</li>)}</ul>}
           <button
             className="btn btn-primary"
-            disabled={blockers.length > 0}
+            disabled={out.blockers.length > 0}
             onClick={() => {
-              if (confirm('Publish official results? Scores become public and points are added to the standings.')) {
-                void act(() => repo.publishEvent(e.id), 'Official results published.');
-              }
+              if (confirm('Publish official results? Scores become public and points go into the standings.')) void act(() => repo.publishEvent(e.id), 'Official results published.');
             }}
           >
             Publish official results
@@ -1057,14 +664,37 @@ function Finalize({ e, sessions }: { e: LeagueEvent; sessions: EventSession[] })
         <button
           className="btn btn-quiet"
           onClick={() => {
-            if (confirm('Take these results down to correct them? Scores go private again until you republish.')) {
-              void act(() => repo.unpublishEvent(e.id), 'Results unpublished.');
-            }
+            if (confirm('Take these results down to correct them? Scores go private again until you republish.')) void act(() => repo.unpublishEvent(e.id), 'Results unpublished.');
           }}
         >
           Unpublish to correct
         </button>
       )}
+      <p className="fine">Points: {EVENT_POINTS.join(' / ')} for 1st–4th. A team without a complete score finishes last and earns no points.</p>
     </Section>
+  );
+}
+
+function MatchPreview({ e }: { e: LeagueEvent }) {
+  const { snap } = useApp();
+  const ms = matches(snap, e.id);
+  return (
+    <ul className="match-list">
+      {ms.map((m, i) => {
+        const ca = snap.cards.find((c) => c.event_id === e.id && c.player_id === m.a);
+        const cb = snap.cards.find((c) => c.event_id === e.id && c.player_id === m.b);
+        const pending = ca?.status === 'pending' || cb?.status === 'pending';
+        const verdict = pending
+          ? 'Waiting on scores'
+          : m.result === 'no_result' ? 'No result' : !m.winner ? 'Halved' : `${playerName(snap, m.winner)} ${m.forfeit ? 'by forfeit' : `${Math.abs(m.margin)} up`}`;
+        return (
+          <li key={i}>
+            <span className="muted small">{teamById(snap, m.team_a)?.name} vs {teamById(snap, m.team_b)?.name}</span>
+            <strong>{playerName(snap, m.a)} vs {playerName(snap, m.b)}</strong>
+            <span className="led">{verdict}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

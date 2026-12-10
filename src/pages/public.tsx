@@ -1,289 +1,199 @@
 import { useApp } from '../app';
-import { eventSessions, PhaseBadge, playerName, pos, pts, Section, SessionLine, teamPlayers } from '../components';
+import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers, TeeTime } from '../components';
 import { eventPhase } from '../lib/eventPhase';
-import { seasonStandings, teamStandings } from '../lib/standings';
-import { entryName, formatName, usesSeasonTeams } from '../lib/formats';
-import { teamName } from '../lib/schedule';
+import {
+  EVENT_POINTS, FORMAT_LABEL, FORMAT_RULES, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, total,
+} from '../lib/league';
 import { leagueToday } from '../lib/time';
-import type { EventSession, LeagueEvent, Snapshot } from '../lib/types';
+import type { LeagueEvent, Snapshot } from '../lib/types';
+
+const seasonEvents = (snap: Snapshot) =>
+  snap.events.filter((e) => e.season_year === snap.settings.season_year).sort((a, b) => a.event_number - b.event_number);
 
 export function Dashboard() {
   const { snap } = useApp();
-  const events = snap.events.filter((e) => e.season_year === snap.settings.season_year).sort((a, b) => a.event_number - b.event_number);
-  const standings = seasonStandings(snap.players, events, snap.results);
+  const events = seasonEvents(snap);
+  const standings = seasonStandings(snap.teams, events, snap.results);
   const published = events.filter((e) => e.status === 'published').length;
   const today = leagueToday();
   const next =
-    events.find((e) => e.status !== 'published' && eventSessions(snap, e).some((s) => s.status !== 'resolved' && s.session_date >= today)) ??
+    events.find((e) => e.status !== 'published' && snap.rounds.some((r) => r.event_id === e.id && r.status !== 'submitted' && (r.play_date ?? '') >= today)) ??
     events.find((e) => e.status !== 'published');
   const leader = standings[0];
+  const pot = potSummary(snap.settings.entry_fee, snap.players.length, snap.paidCount);
 
   return (
     <div className="stack">
       <section className="hero">
-        <h1 className="sr-only">JIMULATOR Golf Simulator League — Five events. One champion.</h1>
-        <img
-          className="hero-logo"
-          src="/logo.jpg"
-          width={1024}
-          height={572}
-          alt="JIMULATOR Golf Simulator League — 5 Event Championship. Five events, one champion."
-        />
-        <p className="eyebrow hero-season">Season {snap.settings.season_year} · {published} of 5 events official</p>
+        <h1 className="sr-only">{snap.settings.league_name}</h1>
+        <img className="hero-logo" src="/logo.jpg" width={1024} height={572} alt="JIMULATOR Golf Simulator League logo" />
+        <p className="eyebrow hero-season">2v2 Sim Golf League · {published} of 5 events official</p>
         <div className="progress" aria-label={`${published} of 5 events complete`}>
           {events.map((e) => (
-            <a key={e.id} href={`#/events/${e.event_number}`} className={`pip pip-${eventPhase(e, snap.sessions).kind}`}>
+            <a key={e.id} href={`#/events/${e.event_number}`} className={`pip pip-${eventPhase(e, snap.rounds).kind}`} title={FORMAT_LABEL[e.format]}>
               <span>{e.event_number}</span>
             </a>
           ))}
         </div>
         {leader && leader.points > 0 && (
           <p className="hero-leader">
-            <span className="eyebrow">Leading</span> {leader.player.name} · <span className="led">{pts(leader.points)}</span> pts
+            <span className="eyebrow">Leading</span> {leader.team.name} · <span className="led">{leader.points}</span> pts
           </p>
         )}
       </section>
 
       {next && <NextUp e={next} />}
 
-      <Section title="Championship standings" kicker="Cumulative points · all 5 events count">
+      <Section title="Championship standings" kicker="Team points · 10 / 7 / 5 / 3 per event · max 50">
         <div className="table-wrap">
           <table className="board">
             <thead>
               <tr>
                 <th scope="col">#</th>
-                <th scope="col">Player</th>
+                <th scope="col">Team</th>
                 <th scope="col" className="num">Pts</th>
-                <th scope="col" className="num" title="1st-place finishes">1st</th>
-                <th scope="col" className="num" title="2nd-place finishes">2nd</th>
-                <th scope="col" className="num" title="3rd-place finishes">3rd</th>
-                <th scope="col" className="num" title="Cumulative net score">Net</th>
+                <th scope="col" className="num" title="Event victories">Wins</th>
+                <th scope="col" className="num hide-sm" title="Combined finishing positions (lower is better)">Finishes</th>
               </tr>
             </thead>
             <tbody>
               {standings.map((r) => (
-                <tr key={r.player.id}>
+                <tr key={r.team.id}>
                   <td className="rank">{r.tied ? 'T' : ''}{r.rank}</td>
                   <td>
-                    {r.player.name}
-                    {r.playoff && <span className="note"> playoff for title</span>}
-                    {r.decidedBy && <span className="note" title={`Tiebreaker: ${r.decidedBy}`}> tb</span>}
+                    {r.team.name}
+                    <span className="team-players"><br />{teamPlayers(snap, r.team)}</span>
+                    {r.decidedBy && <span className="note" title={`Tiebreaker: ${r.decidedBy}`}> tiebreak</span>}
                   </td>
-                  <td className="num led">{pts(r.points)}</td>
-                  <td className="num">{r.firsts}</td>
-                  <td className="num">{r.seconds}</td>
-                  <td className="num">{r.thirds}</td>
-                  <td className="num muted">{r.eventsPlayed ? r.cumulativeNet : '—'}</td>
+                  <td className="num led">{r.points}</td>
+                  <td className="num">{r.wins}</td>
+                  <td className="num muted hide-sm">{r.eventsPlayed ? r.positionSum : '—'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        <p className="fine">
-          Ties go to most 1st-place finishes, then 2nds, then 3rds, then lowest cumulative net, then a sudden-death playoff.
-          Only official results count.
-        </p>
+        <p className="fine">Season ties: most event victories, then best combined finishing positions, then best Event 5 result. Only official results count.</p>
       </Section>
-      <TeamStandings />
+
+      <Section title="League pot" kicker={`${money(snap.settings.entry_fee)} entry per golfer`}>
+        <p className="pot">
+          <span className="led">{money(pot.collected)}</span> collected <span className="muted">of {money(pot.expected)} · {pot.paid} of {pot.golfers} golfers paid</span>
+        </p>
+        <p className="fine">{snap.settings.payout_note}</p>
+      </Section>
     </div>
   );
 }
 
-function TeamStandings() {
-  const { snap } = useApp();
-  const season = snap.settings.season_year;
-  const teams = snap.teams.filter((t) => t.season_year === season);
-  const events = snap.events.filter((e) => e.season_year === season);
-  if (!teams.length || !events.some((e) => e.format !== 'individual' && usesSeasonTeams(e))) return null;
-  const rows = teamStandings(teams, events, snap.results);
-  return (
-    <Section title="Season teams" kicker="Points from 2-person team events · each teammate also earns them">
-      <div className="table-wrap">
-        <table className="board">
-          <thead>
-            <tr><th scope="col">Team</th><th scope="col">Players</th><th scope="col" className="num">Pts</th><th scope="col" className="num">Wins</th></tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.team.id}>
-                <td>{teamName(r.team)}</td>
-                <td className="muted">{playerName(snap, r.team.player_a)} & {playerName(snap, r.team.player_b)}</td>
-                <td className="num led">{pts(r.points)}</td>
-                <td className="num">{r.firsts}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </Section>
-  );
-}
-
-/** "Jim, Austin" for individual; "Jim & Tony, Austin & Bryan" (team names) for a scramble session. */
-function groupLabel(snap: Snapshot, e: LeagueEvent, s: EventSession): string {
-  const group = snap.assignments.filter((a) => a.session_id === s.id);
-  if (!group.length) return 'Group not set';
-  if (e.format !== 'individual' && usesSeasonTeams(e)) {
-    const ids = new Set(group.map((a) => a.player_id));
-    const ts = snap.teams.filter((t) => t.season_year === e.season_year && (ids.has(t.player_a) || ids.has(t.player_b)));
-    if (ts.length) return ts.map(teamName).join(e.format === 'match_play' ? ' vs ' : ', ');
-  }
-  if (e.format === 'match_play' && e.match_type === 'singles' && group.every((a) => a.match_slot)) {
-    return ([1, 2] as const)
-      .map((slot) => group.filter((a) => a.match_slot === slot).map((a) => playerName(snap, a.player_id)).join(' vs '))
-      .filter(Boolean)
-      .join(' · ');
-  }
-  return group.map((a) => playerName(snap, a.player_id)).join(', ');
-}
-
 function NextUp({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const ss = eventSessions(snap, e);
-  const phase = eventPhase(e, snap.sessions);
+  const phase = eventPhase(e, snap.rounds);
   return (
-    <Section kicker={`Event ${e.event_number} of 5`} title={e.name} actions={<PhaseBadge phase={phase} />}>
-      <div className="next-grid">
-        <div>
-          {ss.length ? ss.map((s) => <div key={s.id}><SessionLine s={s} /></div>) : <p className="muted">Dates to be announced.</p>}
-          {e.course_name && <p className="muted">{e.course_name} · {e.tees} tees</p>}
-          {e.format !== 'individual' && <span className="format-tag">{formatName(e)}</span>}
-        </div>
-        <a className="btn" href={`#/events/${e.event_number}`}>Event details</a>
-      </div>
-      {phase.kind === 'day2_pending' && (
-        <p className="pending-note">Day 1 is in the books. Scores stay private until Day 2 is played and official results are published.</p>
-      )}
+    <Section kicker={`Event ${e.event_number} of 5`} title={FORMAT_LABEL[e.format]} actions={<PhaseBadge phase={phase} />}>
+      {e.course_name && <p className="muted">{e.course_name} · {e.tees} tees</p>}
+      <ul className="tee-list">
+        {roundsFor(snap, e.id).map((r) => (
+          <li key={r.team_id}>
+            <strong>{teamName(snap, r.team_id)}</strong>
+            <TeeTime r={r} />
+            {r.status === 'submitted' && <span className="tick">Played ✓</span>}
+          </li>
+        ))}
+      </ul>
+      {phase.kind === 'in_progress' && <p className="pending-note">Scores stay private until all four teams have played and official results are published.</p>}
+      <a className="btn" href={`#/events/${e.event_number}`}>Event details</a>
     </Section>
   );
 }
 
 export function Schedule() {
   const { snap } = useApp();
-  const events = snap.events.filter((e) => e.season_year === snap.settings.season_year).sort((a, b) => a.event_number - b.event_number);
   return (
     <div className="stack">
       <header className="page-head">
         <p className="eyebrow">Season {snap.settings.season_year}</p>
         <h1>Schedule</h1>
-        <p className="muted">Up to four players per day on the simulator. Eight-player events run over two consecutive days. All times Central.</p>
+        <p className="muted">Each team schedules and plays its round separately. Same course, tees and simulator settings for every team. All times Central.</p>
       </header>
-      {events.map((e) => {
-        const ss = eventSessions(snap, e);
-        return (
-          <a key={e.id} href={`#/events/${e.event_number}`} className="card card-link">
-            <div className="card-head">
-              <div>
-                <p className="eyebrow">Event {e.event_number}{e.format !== 'individual' ? ` · ${formatName(e)}` : ''}</p>
-                <h2>{e.name}</h2>
-              </div>
-              <PhaseBadge phase={eventPhase(e, snap.sessions)} />
+      {seasonEvents(snap).map((e) => (
+        <a key={e.id} href={`#/events/${e.event_number}`} className="card card-link">
+          <div className="card-head">
+            <div>
+              <p className="eyebrow">Event {e.event_number}</p>
+              <h2>{FORMAT_LABEL[e.format]}</h2>
             </div>
-            <div className="sched-sessions">
-              {ss.length === 0 && <p className="muted">Dates to be announced.</p>}
-              {ss.map((s) => (
-                <div key={s.id} className="sched-session">
-                  <SessionLine s={s} />
-                  <p className="muted small">{groupLabel(snap, e, s)}</p>
-                </div>
-              ))}
-            </div>
-            {e.course_name && <p className="muted small">{e.course_name} · {e.tees} tees</p>}
-          </a>
-        );
-      })}
+            <PhaseBadge phase={eventPhase(e, snap.rounds)} />
+          </div>
+          {e.course_name ? <p className="muted small">{e.course_name} · {e.tees} tees</p> : <p className="muted small">Course to be announced</p>}
+          <ul className="tee-list compact">
+            {roundsFor(snap, e.id).map((r) => (
+              <li key={r.team_id}>
+                <strong>{teamName(snap, r.team_id)}</strong>
+                <TeeTime r={r} />
+                {r.status === 'submitted' && <span className="tick">✓</span>}
+              </li>
+            ))}
+          </ul>
+        </a>
+      ))}
     </div>
   );
 }
 
 export function EventPage({ n }: { n: number }) {
   const { snap } = useApp();
-  const e = snap.events.find((x) => x.season_year === snap.settings.season_year && x.event_number === n);
+  const e = seasonEvents(snap).find((x) => x.event_number === n);
   if (!e) return <p>Event not found.</p>;
-  const ss = eventSessions(snap, e);
-  const phase = eventPhase(e, snap.sessions);
-  const results = snap.results.filter((r) => r.event_id === e.id).sort((a, b) => (a.position ?? 99) - (b.position ?? 99));
+  const phase = eventPhase(e, snap.rounds);
   const sim = e.sim_settings;
-
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">Event {e.event_number} of 5{e.format !== 'individual' ? ` · ${formatName(e)}` : ''}</p>
-        <h1>{e.name}</h1>
+        <p className="eyebrow">Event {e.event_number} of 5</p>
+        <h1>{FORMAT_LABEL[e.format]}</h1>
         <PhaseBadge phase={phase} />
       </header>
 
-      {phase.kind === 'day2_pending' && (
+      {phase.kind === 'in_progress' && (
         <div className="pending-banner" role="status">
-          <strong>Day 2 pending.</strong> Day 1 is complete. Scores stay private until Day 2 is played and the commissioner publishes official results.
+          <strong>{phase.label}.</strong> Scores stay private until all four teams have played and the commissioner publishes official results.
         </div>
       )}
       {phase.kind === 'awaiting_results' && (
-        <div className="pending-banner" role="status"><strong>All rounds are in.</strong> Official results are coming soon.</div>
+        <div className="pending-banner" role="status"><strong>All four teams have played.</strong> Official results are coming soon.</div>
       )}
 
-      {phase.kind === 'official' && e.format === 'match_play' && <MatchResults e={e} />}
-      {phase.kind === 'official' && e.format !== 'individual' && e.format !== 'match_play' && <TeamResults e={e} />}
-      {phase.kind === 'official' && e.format === 'individual' && (
-        <Section title="Official results" kicker="One combined leaderboard · lowest net wins">
-          <div className="table-wrap">
-            <table className="board">
-              <thead>
-                <tr>
-                  <th scope="col">Pos</th><th scope="col">Player</th><th scope="col" className="hide-sm">Day</th>
-                  <th scope="col" className="num">Gross</th><th scope="col" className="num hide-sm">Hcp</th>
-                  <th scope="col" className="num">Net</th><th scope="col" className="num">Pts</th>
-                </tr>
-              </thead>
-              <tbody>
-                {results.map((r) => (
-                  <tr key={r.player_id} className={r.status !== 'completed' ? 'dim' : ''}>
-                    <td className="rank">{r.status === 'completed' ? pos(r.position, r.tied) : r.status === 'dnf' ? 'DNF' : 'DNA'}</td>
-                    <td>{playerName(snap, r.player_id)}</td>
-                    <td className="hide-sm">{r.session_number}</td>
-                    <td className="num">{r.gross ?? '—'}</td>
-                    <td className="num hide-sm">{r.strokes ?? '—'}</td>
-                    <td className="num led">{r.net ?? '—'}</td>
-                    <td className="num led">{pts(r.points)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="fine">Tied players split the points for the positions they share. DNF = did not finish 9 holes; DNA = did not attend. Both receive zero points.</p>
-        </Section>
-      )}
+      {phase.kind === 'official' && <Results e={e} />}
 
-      <Section title="Schedule & groups" kicker="All times Central">
-        {ss.length === 0 && <p className="muted">Dates to be announced.</p>}
-        <div className="groups">
-          {e.format !== 'individual' && usesSeasonTeams(e) && ss.map((s) => <TeamGroup key={s.id} e={e} s={s} />)}
-          {!(e.format !== 'individual' && usesSeasonTeams(e)) && ss.map((s) => {
-            const group = snap.assignments.filter((a) => a.session_id === s.id);
-            return (
-              <div key={s.id} className="group">
-                <SessionLine s={s} />
-                <ul>
-                  {group.map((a) => (
-                    <li key={a.id}>
-                      <span>{playerName(snap, a.player_id)}</span>
-                      <span className="muted small">{strokesNote(snap, e, a)}</span>
-                    </li>
-                  ))}
-                  {group.length === 0 && <li className="muted">Group not set</li>}
-                </ul>
-              </div>
-            );
-          })}
-        </div>
+      <Section title="Format" kicker="Gross scoring · no handicap adjustments">
+        <ul>{FORMAT_RULES[e.format].map((r) => <li key={r}>{r}</li>)}</ul>
       </Section>
 
-      <Section title="Course & simulator" kicker="Same for every session">
+      <Section title="Tee times" kicker="Each team plays separately · Central time">
+        <ul className="tee-list">
+          {roundsFor(snap, e.id).map((r) => {
+            const t = teamById(snap, r.team_id)!;
+            return (
+              <li key={r.team_id}>
+                <span>
+                  <strong>{t.name}</strong>
+                  <span className="team-players"><br />{teamPlayers(snap, t)}</span>
+                </span>
+                <TeeTime r={r} />
+                {r.status === 'submitted' && <span className="tick">Played ✓</span>}
+              </li>
+            );
+          })}
+        </ul>
+      </Section>
+
+      <Section title="Course & simulator" kicker="Same for every team">
         {e.course_name ? (
           <dl className="facts">
             <dt>Course</dt><dd>{e.course_name}</dd>
             <dt>Tees</dt><dd>{e.tees}</dd>
-            {e.par9 != null && (<><dt>9-hole par / rating / slope</dt><dd>{e.par9} / {e.course_rating9} / {e.slope9}</dd></>)}
+            {e.par && e.par.every((p) => p != null) && (<><dt>Par</dt><dd>{total(e.par)}</dd></>)}
             {sim.green_speed && (<><dt>Green speed</dt><dd>{sim.green_speed}</dd></>)}
             {sim.fairway_firmness && (<><dt>Fairways</dt><dd>{sim.fairway_firmness}</dd></>)}
             {sim.wind && (<><dt>Wind</dt><dd>{sim.wind}</dd></>)}
@@ -293,208 +203,173 @@ export function EventPage({ n }: { n: number }) {
         ) : (
           <p className="muted">Course to be announced.</p>
         )}
-        {e.status !== 'draft' && <p className="fine">Setup locked and handicaps confirmed.</p>}
+        {e.status !== 'draft' && <p className="fine">Setup locked: every team plays these settings.</p>}
       </Section>
     </div>
   );
 }
 
-/** What a player's strokes mean in this event's format, for the public groups list. */
-function strokesNote(snap: Snapshot, e: LeagueEvent, a: { player_id: string; strokes: number | null; match_slot: 1 | 2 | null }): string {
-  if (e.format === 'individual') return a.strokes != null ? `${a.strokes} strokes` : '';
-  const m = snap.entryMembers.find((x) => x.player_id === a.player_id && snap.entries.some((y) => y.id === x.entry_id && y.event_id === e.id));
-  const slot = e.format === 'match_play' && e.match_type === 'singles' && a.match_slot ? `Match ${a.match_slot}` : '';
-  const strokes = m?.playing_handicap != null ? `${m.playing_handicap} strokes` : '';
-  return [slot, strokes].filter(Boolean).join(' · ');
-}
-
-function TeamGroup({ e, s }: { e: LeagueEvent; s: EventSession }) {
+function Results({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const ids = new Set(snap.assignments.filter((a) => a.session_id === s.id).map((a) => a.player_id));
-  const teams = snap.teams.filter((t) => t.season_year === e.season_year && (ids.has(t.player_a) || ids.has(t.player_b)));
+  const rows = snap.results.filter((r) => r.event_id === e.id).sort((a, b) => a.position - b.position);
+  const match = e.format === 'match_play';
   return (
-    <div className="group">
-      <SessionLine s={s} />
-      <ul>
-        {teams.map((t) => {
-          const et = snap.entries.find((x) => x.event_id === e.id && x.team_id === t.id);
-          return (
-            <li key={t.id}>
-              <span>
-                <strong>{teamName(t)}</strong>
-                {teamPlayers(snap, t) && <><br /><span className="team-players">{teamPlayers(snap, t)}</span></>}
-              </span>
-              {et?.strokes != null && <span className="muted small">{et.strokes} team strokes</span>}
-            </li>
-          );
-        })}
-        {teams.length === 0 && <li className="muted">Teams not set</li>}
-      </ul>
-    </div>
+    <>
+      <Section title="Official results" kicker={match ? 'Team match points · most wins' : 'Gross · lowest team score wins'}>
+        <div className="table-wrap">
+          <table className="board">
+            <thead>
+              <tr>
+                <th scope="col">Pos</th><th scope="col">Team</th>
+                <th scope="col" className="num">{match ? 'Match pts' : 'Score'}</th><th scope="col" className="num">Pts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => {
+                const t = teamById(snap, r.team_id)!;
+                return (
+                  <tr key={r.team_id} className={r.completed ? '' : 'dim'}>
+                    <td className="rank">{pos(r.position)}</td>
+                    <td>
+                      {t.name}
+                      <span className="team-players"><br />{teamPlayers(snap, t)}</span>
+                      {r.tied && <span className="note"> tie ruled</span>}
+                    </td>
+                    <td className="num">{r.completed ? fmt(r.score) : 'No score'}</td>
+                    <td className="num led">{r.points}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="fine">
+          Points: {EVENT_POINTS.join(' / ')} for 1st–4th. "Tie ruled" means the commissioner's tiebreaker set the order. A team without a complete score earns no points.
+          {higherIsBetter(e.format) ? '' : ' No handicap adjustments.'}
+        </p>
+      </Section>
+      {match ? <MatchCards e={e} /> : !isTeamCard(e.format) && <GolferTotals e={e} />}
+    </>
   );
 }
 
-function TeamResults({ e }: { e: LeagueEvent }) {
+function GolferTotals({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const byEntry = new Map<string, (typeof snap.results)[number]>();
-  for (const r of snap.results) if (r.event_id === e.id && r.entry_id) byEntry.set(r.entry_id, r);
-  const rows = [...byEntry.entries()].sort((a, b) => (a[1].position ?? 99) - (b[1].position ?? 99));
-  const members = (entryId: string) => snap.results.filter((r) => r.event_id === e.id && r.entry_id === entryId).map((r) => r.player_id);
+  const cards = snap.cards.filter((c) => c.event_id === e.id && c.player_id);
   return (
-    <Section title="Official results" kicker={`${formatName(e)} · one combined team leaderboard · lowest net wins`}>
+    <Section title="Golfers" kicker="Each golfer's own 18-hole gross">
       <div className="table-wrap">
         <table className="board">
-          <thead>
-            <tr>
-              <th scope="col">Pos</th><th scope="col">Team</th><th scope="col" className="hide-sm">Day</th>
-              <th scope="col" className="num">Gross</th><th scope="col" className="num hide-sm">Hcp</th>
-              <th scope="col" className="num">Net</th><th scope="col" className="num">Pts each</th>
-            </tr>
-          </thead>
+          <thead><tr><th scope="col">Golfer</th><th scope="col">Team</th><th scope="col" className="num">Gross</th></tr></thead>
           <tbody>
-            {rows.map(([eid, r]) => {
-              const en = snap.entries.find((x) => x.id === eid);
-              const ids = members(eid);
-              const t = r.team_id ? snap.teams.find((x) => x.id === r.team_id) : undefined;
-              const sub = t ? teamPlayers(snap, t) : ids.map((pid) => playerName(snap, pid)).join(', ');
-              return (
-                <tr key={eid} className={r.status !== 'completed' ? 'dim' : ''}>
-                  <td className="rank">{r.status === 'completed' ? pos(r.position, r.tied) : r.status === 'dnf' ? 'DNF' : 'DNA'}</td>
-                  <td>
-                    {en ? entryName(snap, en, ids) : t ? teamName(t) : 'Team'}
-                    {sub && <span className="team-players"><br />{sub}</span>}
-                  </td>
-                  <td className="hide-sm">{r.session_number}</td>
-                  <td className="num">{r.gross ?? '—'}</td>
-                  <td className="num hide-sm">{r.strokes ?? '—'}</td>
-                  <td className="num led">{r.net ?? '—'}</td>
-                  <td className="num led">{pts(r.points)}</td>
+            {cards
+              .sort((a, b) => (a.status === 'completed' ? total(a.hole_scores) : 999) - (b.status === 'completed' ? total(b.hole_scores) : 999))
+              .map((c) => (
+                <tr key={c.id} className={c.status === 'completed' ? '' : 'dim'}>
+                  <td>{playerName(snap, c.player_id)}</td>
+                  <td className="muted">{teamName(snap, c.team_id)}</td>
+                  <td className="num">{c.status === 'completed' ? total(c.hole_scores) : c.status === 'dnf' ? 'DNF' : 'Did not play'}</td>
                 </tr>
-              );
-            })}
+              ))}
           </tbody>
         </table>
       </div>
-      <p className="fine">Each finishing team covers as many places as it has players, and every teammate earns the average of those places' points toward the individual championship. Tied teams share their combined places.</p>
     </Section>
   );
 }
 
-function MatchResults({ e }: { e: LeagueEvent }) {
+function MatchCards({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const mine = snap.results.filter((r) => r.event_id === e.id).sort((a, b) => a.session_number - b.session_number || b.points - a.points);
+  const ms = matches(snap, e.id);
+  const verdict = (m: (typeof ms)[number]) => {
+    if (m.result === 'no_result') return 'No result';
+    if (!m.winner) return 'Halved';
+    const how = m.forfeit ? 'by forfeit' : `${Math.abs(m.margin)} up`;
+    return `${playerName(snap, m.winner)} ${how}`;
+  };
   return (
-    <Section title="Official results" kicker={formatName(e)}>
-      <div className="table-wrap">
-        <table className="board">
-          <thead>
-            <tr>
-              <th scope="col">Player</th><th scope="col" className="hide-sm">Day</th><th scope="col">Match</th>
-              <th scope="col" className="num hide-sm">Net</th><th scope="col" className="num">Pts</th>
-            </tr>
-          </thead>
-          <tbody>
-            {mine.map((r) => (
-              <tr key={r.player_id} className={r.points === 0 ? 'dim' : ''}>
-                <td>{playerName(snap, r.player_id)}</td>
-                <td className="hide-sm">{r.session_number}</td>
-                <td>{r.detail}</td>
-                <td className="num hide-sm">{r.net ?? '—'}</td>
-                <td className="num led">{pts(r.points)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p className="fine">Net is each player's own 9-hole net after match strokes. Match points are set by the commissioner.</p>
+    <Section title="Matches" kicker="12 head-to-head matches · win 1, tie ½, loss 0">
+      <ul className="match-list">
+        {ms.map((m, i) => (
+          <li key={i}>
+            <span className="muted small">{teamName(snap, m.team_a)} vs {teamName(snap, m.team_b)}</span>
+            <strong>{playerName(snap, m.a)} vs {playerName(snap, m.b)}</strong>
+            <span className="led">{verdict(m)}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="fine">Matches are scored hole by hole from each golfer's own round, since teams play on different days. A golfer without a complete round loses the match.</p>
     </Section>
   );
 }
 
 export function Rules() {
+  const { snap } = useApp();
+  const fee = snap.settings.entry_fee;
   return (
     <article className="stack rules">
       <header className="page-head">
-        <p className="eyebrow">Official rules</p>
-        <h1>5 Event Championship</h1>
+        <p className="eyebrow">Official league rules & championship ruling</p>
+        <h1>JIMULATOR 2v2 Sim Golf League</h1>
+        <p className="muted">8 golfers in 4 permanent two-person teams, competing across 5 events for the overall JIMULATOR League Championship. Each team schedules and plays its rounds separately, so all 8 golfers don't need to be on the simulator at the same time.</p>
       </header>
-      <Section title="League format">
+      <Section title="1. Official teams">
         <ul>
-          <li>8-player maximum. 5 events during the season. One simulator.</li>
-          <li>Each player plays 9 holes per event.</li>
-          <li><strong>Up to four players per day.</strong> Each event has one or two sessions; a session is one group of up to four players on the simulator.</li>
-          <li>When 8 players attend, four play on Day 1 and four play on the following calendar day (Central time).</li>
-          <li>If only 4 players attend, all 4 compete together in one session.</li>
-          <li>Each player plays in one session per event. The commissioner sets each session's date and start time and assigns the groups.</li>
-          <li>All players compete on one combined leaderboard. Highest cumulative points after 5 events wins the championship.</li>
+          {[...snap.teams].sort((a, b) => a.team_number - b.team_number).map((t) => {
+            const p = (id: string) => snap.players.find((x) => x.id === id);
+            const lbl = (id: string) => `${p(id)?.name ?? ''}${p(id)?.handicap_index != null ? ` (${p(id)!.handicap_index!.toFixed(1)})` : ''}`;
+            return <li key={t.id}><strong>{t.name}:</strong> {lbl(t.player_a)} & {lbl(t.player_b)}</li>;
+          })}
+        </ul>
+        <p>Teams remain together for all 5 events.</p>
+        <p className="example"><strong>Handicap ruling:</strong> individual handicaps were used only to help create balanced teams. They are not used for scoring or handicap adjustments. All events are played using actual simulator scores (gross scoring).</p>
+      </Section>
+      <Section title="2. Entry fee & league pot">
+        <ul>
+          <li>Entry fee is {money(fee)} per golfer. All 8 golfers must pay the entry fee.</li>
+          <li>Total expected league collection: {money(fee * 8)}.</li>
+          <li>{snap.settings.payout_note}</li>
         </ul>
       </Section>
-      <Section title="Points system">
-        <div className="points-tables">
-          <table className="board compact">
-            <caption>8-player event</caption>
-            <thead><tr><th scope="col">Finish</th><th scope="col" className="num">Points</th></tr></thead>
-            <tbody>{[16, 13, 11, 9, 7, 5, 3, 1].map((p, i) => <tr key={i}><td>{i + 1}</td><td className="num led">{p}</td></tr>)}</tbody>
-          </table>
-          <table className="board compact">
-            <caption>4-player event</caption>
-            <thead><tr><th scope="col">Finish</th><th scope="col" className="num">Points</th></tr></thead>
-            <tbody>{[12, 9, 6, 3].map((p, i) => <tr key={i}><td>{i + 1}</td><td className="num led">{p}</td></tr>)}</tbody>
-          </table>
-        </div>
+      <Section title="3. Five-event schedule">
+        {(['scramble', 'alt_shot', 'stroke_aggregate', 'best_ball', 'match_play'] as const).map((f, i) => (
+          <div key={f} className="rule-event">
+            <h3>Event {i + 1} – {FORMAT_LABEL[f]}</h3>
+            <ul>{FORMAT_RULES[f].map((r) => <li key={r}>{r}</li>)}</ul>
+          </div>
+        ))}
+      </Section>
+      <Section title="4. Season championship points">
+        <table className="board compact">
+          <thead><tr><th scope="col">Finish</th><th scope="col" className="num">Points</th></tr></thead>
+          <tbody>{EVENT_POINTS.map((p, i) => <tr key={i}><td>{pos(i + 1)} place</td><td className="num led">{p}</td></tr>)}</tbody>
+        </table>
         <ul>
-          <li>Players who do not attend receive zero points.</li>
-          <li>The points table is chosen from the total field across both days. Whether the field counts everyone who started or only those who finished is set by the commissioner.</li>
-          <li>The rules only define 4- and 8-player events. Any other field size is held until the commissioner resolves how to score it.</li>
+          <li>All 5 events carry equal weight. Maximum possible season points: 50.</li>
+          <li>Points are awarded to the team, not individual golfers.</li>
+          <li>The team with the most accumulated points after all 5 events wins the championship.</li>
         </ul>
       </Section>
-      <Section title="Handicap system">
+      <Section title="5. Playing schedule & rules">
         <ul>
-          <li>Use each player's official GHIN Handicap Index when available.</li>
-          <li>Convert to the simulator course's 9-hole Course Handicap: (Index ÷ 2) × (9-hole Slope ÷ 113) + (9-hole Course Rating − 9-hole Par).</li>
-          <li>Apply an 80% handicap allowance and round the resulting strokes to the nearest whole number.</li>
-          <li>Net score determines finishing position.</li>
-          <li>Handicap calculations are confirmed, and the event setup is locked, before the first session starts.</li>
-        </ul>
-        <p className="example">Example: a player shoots 42 gross and receives 4 handicap strokes. Their net score is 38.</p>
-      </Section>
-      <Section title="Event scoring">
-        <ul>
-          <li>Both sessions play the same course and tees with the same simulator settings.</li>
-          <li>Scores from both days combine into one overall leaderboard. Lowest net score wins.</li>
-          <li>Tied positions split the points for those positions, including ties between players from different days. The next player skips the shared positions (for example, a tie for 1st is followed by 3rd).</li>
-          <li>Players must complete all 9 holes to receive points.</li>
-          <li>After Day 1 the schedule shows "Day 2 pending." Scores stay private until official results are published.</li>
-          <li>An event becomes official once every scheduled session is complete and every player is marked completed, did not finish, or did not attend. Points are awarded once for the whole event.</li>
+          <li>Each team schedules and completes its event on a separate day.</li>
+          <li>All teams play the same course and event format, with the same simulator settings and tee selections.</li>
+          <li>Scores must be submitted after completing each event. No handicap adjustments are applied.</li>
+          <li>Event results and season standings are tracked here in the JIMULATOR League Manager. Scores stay private until all four teams have played and official results are published.</li>
+          <li>Any ties in event standings are resolved by the commissioner's tiebreaker ruling before points are awarded.</li>
         </ul>
       </Section>
-      <Section title="Team and match play formats">
-        <p className="muted">The commissioner picks a format for each event when setting it up. Handicaps follow the World Handicap System recommended allowances and are confirmed before the first session.</p>
-        <ul>
-          <li><strong>Teams.</strong> 2-person formats use the season teams, set at the start of the season; both teammates play the same day, two teams per session. 4-person formats make each day's group of four a team.</li>
-          <li><strong>Scramble</strong> (2 or 4): everyone hits, the team plays the best shot, one team score. Team strokes: 2-person 35% of the lower course handicap + 15% of the higher; 4-person 25% / 20% / 15% / 10%, lowest first.</li>
-          <li><strong>Alternate shot</strong> (2): partners alternate shots with one ball. Team strokes: 50% of the combined course handicaps.</li>
-          <li><strong>Shamble</strong> (2 or 4): everyone plays from the best drive, then their own ball. <strong>Best ball</strong> (2 or 4): everyone plays their own ball. In both, the best net score(s) on each hole count; strokes fall on the hardest holes by the course card's stroke index. Allowance: 2-person 85% (100% if both count); 4-person 75% for best 1, 85% for best 2, 100% for best 3.</li>
-          <li><strong>Match play</strong>: singles (1 vs 1) or 2 vs 2 best ball, within a session. The lowest handicap in the match plays off zero; the others get the difference (100% singles, 90% 2 vs 2), one stroke per hole on the hardest holes. A win and a halve earn the points the commissioner sets; a loss earns zero. A side that doesn't finish loses the match by forfeit.</li>
-          <li><strong>Team points.</strong> Teams are ranked on one combined leaderboard by net. Each finishing team covers as many places as it has players, and every teammate earns the average of those places' points (for example, in an 8-player 2-person event: 14.5, 10, 6, 2). Tied teams share their combined places.</li>
-        </ul>
-      </Section>
-      <Section title="Five-event championship">
-        <ul>
-          <li>All 5 events count. No dropped scores. No-shows receive zero points.</li>
-          <li>Points accumulate throughout the season. Highest cumulative points wins the championship.</li>
-        </ul>
-      </Section>
-      <Section title="Tiebreakers">
+      <Section title="6. Season tiebreakers">
         <ol>
-          <li>Most 1st-place finishes</li>
-          <li>Most 2nd-place finishes</li>
-          <li>Most 3rd-place finishes</li>
-          <li>Lowest cumulative net score</li>
-          <li>Sudden-death playoff if necessary</li>
+          <li>Most event victories.</li>
+          <li>Best combined finishing positions across all five events.</li>
+          <li>Best result in Event 5 (Individual Match Play).</li>
         </ol>
       </Section>
-      <p className="tagline">Compete, earn points, improve your game, and fight for the JIMULATOR League Championship!</p>
+      <Section title="7. League championship">
+        <p>After all five events are completed, the team with the highest accumulated championship points is crowned <strong>the JIMULATOR 2v2 Sim Golf League Champion!</strong></p>
+      </Section>
+      <p className="tagline">Five events. Four teams. Eight golfers. One championship.</p>
     </article>
   );
 }

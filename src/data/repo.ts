@@ -1,54 +1,46 @@
-import type { LeagueEvent, LeagueSettings, Player, ResultStatus, SimSettings, Snapshot, Team } from '../lib/types';
+import type { CardStatus, LeagueEvent, LeagueSettings, Player, SimSettings, Snapshot, Team } from '../lib/types';
 
-export type EventSetupPatch = Partial<
-  Pick<LeagueEvent, 'name' | 'format' | 'team_size' | 'counting_scores' | 'match_type' | 'hole_si' | 'course_name' | 'tees' | 'par9' | 'course_rating9' | 'slope9'> & {
-    sim_settings: SimSettings;
-  }
->;
+export type EventSetupPatch = Partial<Pick<LeagueEvent, 'name' | 'course_name' | 'tees' | 'par'> & { sim_settings: SimSettings }>;
 
-export type PlayerInput = Omit<Player, 'id'> & { id?: string };
-export type TeamInput = Omit<Team, 'id'> & { id?: string };
-
-/** Everything the UI needs from storage. Implemented by Supabase (production) and a local demo store. */
+/** Everything the screens need from storage. Implemented by the league server (production, see api/) and a local demo store. */
 export interface Repo {
-  readonly mode: 'supabase' | 'demo';
+  readonly mode: 'server' | 'demo';
   load(): Promise<Snapshot>;
   currentUser(): Promise<{ email: string } | null>;
   isCommissioner(): Promise<boolean>;
   signIn(email: string, password: string): Promise<void>;
   signOut(): Promise<void>;
+  changePassword(current: string, next: string): Promise<void>;
 
-  updateSettings(patch: Partial<Pick<LeagueSettings, 'league_name' | 'field_size_basis' | 'match_win_points' | 'match_halve_points'>>): Promise<void>;
-  savePlayer(p: PlayerInput): Promise<void>;
-  saveTeam(t: TeamInput): Promise<void>;
-  deleteTeam(teamId: string): Promise<void>;
+  updateSettings(patch: Partial<Pick<LeagueSettings, 'league_name' | 'entry_fee' | 'payout_note'>>): Promise<void>;
+  savePlayer(p: Pick<Player, 'id' | 'name' | 'handicap_index'>): Promise<void>;
+  saveTeam(t: Pick<Team, 'id' | 'name' | 'player_a' | 'player_b'>): Promise<void>;
+  setFee(playerId: string, paid: boolean): Promise<void>;
 
   updateEvent(eventId: string, patch: EventSetupPatch): Promise<void>;
-  saveSession(eventId: string, sessionNumber: 1 | 2, date: string, startTime: string): Promise<void>;
-  deleteSession(sessionId: string): Promise<void>;
-  assign(eventId: string, sessionId: string, playerId: string): Promise<void>;
-  moveAssignment(assignmentId: string, sessionId: string): Promise<void>;
-  unassign(assignmentId: string): Promise<void>;
-  /** 2-person formats: put both teammates into a session together. */
-  assignTeam(eventId: string, sessionId: string, teamId: string): Promise<void>;
-  /** Match play singles: which match in the session this player is in. */
-  setMatchSlot(assignmentId: string, slot: 1 | 2 | null): Promise<void>;
-
+  scheduleRound(eventId: string, teamId: string, date: string | null, time: string | null): Promise<void>;
+  setPairing(eventId: string, teamX: string, teamY: string, swap: boolean): Promise<void>;
   lockEvent(eventId: string): Promise<void>;
   unlockEvent(eventId: string): Promise<void>;
-  saveScore(assignmentId: string, holes: (number | null)[], status: ResultStatus): Promise<void>;
-  /** One-card team formats (scramble, alternate shot). */
-  saveEntryScore(entryId: string, holes: (number | null)[], status: ResultStatus): Promise<void>;
-  resolveSession(sessionId: string): Promise<void>;
-  reopenSession(sessionId: string): Promise<void>;
+
+  saveCard(cardId: string, holes: (number | null)[], status: CardStatus): Promise<void>;
+  submitRound(eventId: string, teamId: string): Promise<void>;
+  reopenRound(eventId: string, teamId: string): Promise<void>;
+  /** The commissioner's order for tied teams (1 = finishes ahead). Replaces any earlier ruling for the event. */
+  setTieOrder(eventId: string, order: { team_id: string; tiebreak: number }[]): Promise<void>;
   publishEvent(eventId: string): Promise<void>;
   unpublishEvent(eventId: string): Promise<void>;
 }
 
-export function checkScoreEntry(holes: (number | null)[], status: ResultStatus, who: 'player' | 'team' = 'player'): void {
-  if (holes.length !== 9) throw new Error('A round has 9 holes.');
+export function checkCard(holes: (number | null)[], status: CardStatus): void {
+  if (holes.length !== 18) throw new Error('A round has 18 holes.');
   for (const h of holes) if (h != null && (!Number.isInteger(h) || h < 1 || h > 20)) throw new Error('Hole scores must be 1–20 strokes.');
   const played = holes.filter((h) => h != null).length;
-  if (status === 'completed' && played !== 9) throw new Error(`A ${who} must finish all 9 holes to be marked completed.`);
-  if (status === 'dna' && played > 0) throw new Error(`A ${who} that did not attend can't have hole scores.`);
+  if (status === 'completed' && played !== 18) throw new Error('A completed round needs all 18 holes.');
+  if (status === 'dna' && played > 0) throw new Error("A golfer or team that did not play can't have hole scores.");
+}
+
+export function checkTime(date: string | null, time: string | null): void {
+  if (date != null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Enter a valid date.');
+  if (time != null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('Enter a valid start time.');
 }

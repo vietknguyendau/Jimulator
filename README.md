@@ -1,136 +1,96 @@
-# JIMULATOR Golf Simulator League
+# JIMULATOR 2v2 Sim Golf League
 
-The league site for the JIMULATOR 5 Event Championship: public schedule, event pages, official results, season standings and rules, plus a commissioner office for running each event from setup to published results.
+League manager for the JIMULATOR 2v2 Sim Golf League: 8 golfers in 4 permanent two-person teams, 5 events, team championship points. Public schedule, event pages, official results, season standings, the league pot and the full rulebook, plus a commissioner office for running each event.
 
-**Stack:** React + TypeScript (Vite) on **Vercel**, **Supabase** (Postgres, Auth, row-level security), code on **GitHub**.
+**Stack:** React + TypeScript (Vite) on **Vercel**, a **Neon** Postgres database added through Vercel, and code on **GitHub**. The website's own server (the `api/` folder, run by Vercel) is the only thing that talks to the database. It handles the commissioner's sign-in, keeps scores private until results are published, and lets only the commissioner change anything.
 
-Without Supabase keys the app runs as a **demo league** in the browser, so you can deploy to Vercel and click around before setting up the database. Demo commissioner login: `commissioner@jimulator.demo` / `jimulator`.
-
-**Only the commissioner has an account.** Players just open the link; nothing to sign up for. The commissioner signs in with email and password, and the database only lets that one account make changes.
+Until a database is connected, the app runs as a **demo league** in the browser. Demo commissioner login: `commissioner@jimulator.demo` / `jimulator`.
 
 ---
 
-## How the league works in the app
+## How the rules are built in
 
-| Rule | Where it's enforced |
+| Rule | How the app handles it |
 |---|---|
-| 8-player maximum, exactly 5 events per season | Database triggers and constraints |
-| **Up to 4 players per day.** Each event has 1 or 2 sessions (one group on the single simulator) | `event_sessions` (child of `events`) |
-| 8 players → 4 on Day 1, 4 on the **next calendar day** (America/Chicago). 4 players → one session | Session date trigger + lock checks |
-| One session per player per event; a 5th assignment to a session is refused | `unique (event_id, player_id)` + assignment trigger |
-| Same course, tees and sim settings for both days; setup locked and handicaps confirmed before play | `lock_event()`. Scores can't be entered until the event is locked |
-| 9-hole Course Handicap from GHIN index, 80% allowance, rounded to nearest stroke | `handicap_strokes()` (SQL) and `src/lib/handicap.ts` |
-| Day 1 scores saved, Day 2 entry resumes later; public sees **"Day 2 pending"**; scores private until published | `round_scores` RLS + event phase |
-| Finalize when every session is resolved and every player is Completed / DNF / Did not attend | `resolve_session()`, `publish_event()` |
-| One combined leaderboard by net; points awarded once; ties split (cross-day too); next player skips shared positions | `publish_event()` and `src/lib/leaderboard.ts` |
-| Points table picked from the total field across both days, counting **starters or finishers** (commissioner setting) | `league_settings.field_size_basis` |
-| Field sizes other than 4 or 8 can't be published until the commissioner resolves them | `publish_event()` refuses with a clear message |
-| Season standings, tiebreakers (1sts → 2nds → 3rds → lowest cumulative net → playoff) | `src/lib/standings.ts` |
-| **Formats:** each event is Individual, Scramble (2 or 4), Alternate shot (2), Shamble (2 or 4), Best ball (2 or 4) or Match play (singles or 2 vs 2); format choices lock with the setup | `events.format` … `hole_si` |
-| 2-person formats use fixed season teams (2 players, one team per player, up to 4 teams); teammates play the same session | `teams`, lock checks |
-| 4-person formats: each day's group of four is a team | lock checks, `event_entries` |
-| Handicaps use WHS recommended allowances: scramble 35/15 (2) or 25/20/15/10 (4); alternate shot 50% combined; best ball / shamble 85% (2), 75/85/100% for best 1/2/3 of 4; match play 100% singles, 90% 2 vs 2, off the low player | `src/lib/formats.ts`, migration 6 |
-| Best ball, shamble and match play give strokes hole by hole, on the hardest holes by the course card's stroke index | `hole_strokes()`, `si_rank()` |
-| Team points: one combined leaderboard by net; each finishing team covers as many places as it has players, and every teammate gets the average of those places (8-player 2-person event: 14.5 / 10 / 6 / 2; 4-person: 12.25 / 4) | `publish_event()` |
-| Match play: win and halve points set by the commissioner (a loss earns 0); a side that doesn't finish loses by forfeit; held until the points are set | `league_settings.match_*_points` |
+| 8 golfers, 4 permanent teams: Donnie & Viet, Austin & Mike, Walter & Rudy, Jim & Travis | Set up by `db/neon_setup.sql`. A golfer can be on one team only, and teams can't change once play starts. |
+| Handicaps only balanced the teams; **gross scoring**, no adjustments | Handicaps are shown for reference only and never used in scoring. |
+| 5 fixed events: Scramble, Alternate Shot, Individual Stroke Play, Best Ball, Individual Match Play | Each event's format is fixed by the database. |
+| Each team schedules and plays separately; same course, tees and simulator settings | Every team gets its own date and tee time per event. The commissioner locks the course and settings before the first team plays. |
+| 18 holes | Scorecards are 18 holes, split front 9 / back 9 for easy entry. |
+| Scramble / Alternate Shot: lowest team score | One team card per team. |
+| Stroke Play: both golfers' gross added | One card per golfer; both must finish. |
+| Best Ball: lower gross on each hole, 18 holes added | One card per golfer; if a partner doesn't play, the other's ball counts. |
+| Match Play: each golfer plays one golfer from each other team (3 matches); win 1, tie ½, loss 0; team totals decide the event | 12 matches, scored hole by hole from each golfer's own round (teams play on different days). The commissioner sets who plays whom for each pair of teams. A golfer without a complete round loses the match. |
+| Scores submitted after each event | The commissioner enters each team's scores and taps **Submit**. Scores stay private until all four teams have played and results are published, so later teams can't see the number to beat. |
+| Event points: 10 / 7 / 5 / 3, to the team | Awarded when the commissioner publishes. |
+| Event ties: agreed tiebreaker before points | The app flags any tie and the commissioner sets the finishing order before publishing. Results show "tie ruled". |
+| Season: most points; ties → most event wins → best combined finishes → best Event 5 result | Home page standings. |
+| $20 entry, $160 expected, payouts TBD | The commissioner ticks who has paid. The public sees only the pot total and the payout note. |
+
+**Decisions you can change:** a team without a complete score in an event (for example, a no-show) finishes last and earns **0 points**. In match play, a golfer with no complete round loses all 3 matches by forfeit.
 
 ### Commissioner workflow (per event)
-Before the first 2-person team or 2 vs 2 match event, set up the **Season teams** in the league office (two players each). Before the first match play event, set the **Match play points** for a win and a halve.
-
-1. **Setup:** format (and team size, scores that count, or singles / 2 vs 2), course, tees, 9-hole par/rating/slope, simulator settings. Best ball, shamble and match play also need the **stroke index** for holes 1–9 from the course card.
-2. **Sessions:** Day 1 date and start time; add Day 2 if 5+ players (defaults to the next day).
-3. **Groups:** assign each player to Day 1 or Day 2, up to 4 per session. 2-person formats assign season teams as pairs (two teams per session); 4-person formats need exactly four per day; match play singles puts each player in Match 1 or Match 2.
-4. **Lock & confirm handicaps:** review each player's index → 9-hole CH → 80% strokes, then lock. You can unlock again only until the first score is entered.
-5. **Scores:** enter hole-by-hole and save. Scramble and alternate shot have one card per team; best ball, shamble and match play keep each player's own gross card and apply strokes hole by hole. Sign out after Day 1 if you like; it's all in the database. Mark each day complete when everyone is Completed, Did not finish or Did not attend.
-6. **Publish:** preview the combined leaderboard and points, then publish. **Unpublish to correct** takes results down (scores go private again) so you can fix a mistake.
+1. **Course & simulator:** course, tees, settings, and optional par by hole.
+2. **Tee times:** a date and start time for each team.
+3. **Match pairings** (Event 5 only): for each pair of teams, A vs A / B vs B or swapped.
+4. **Lock setup** before the first team plays. This creates the scorecards.
+5. **Scores:** after a team plays, enter its card(s), save, then **Submit** that team. **Reopen** fixes a mistake.
+6. **Results & publish:** preview the finishing order. If teams are tied, choose their order and **Save ruling**, then **Publish**. **Unpublish to correct** takes results down again.
 
 ---
 
-## Deploy it (about 20 minutes)
+## Going live on Neon (about 10 minutes)
 
-### 1. GitHub
-1. Create a **private** repo, e.g. `jimulator`.
-2. Upload everything in this folder (not `node_modules` or `dist`), and commit.
+Nothing here uses Supabase. You can delete the old Supabase project whenever you like.
 
-### 2. Supabase
-1. Create a project at [supabase.com](https://supabase.com) (free tier is fine).
-2. **SQL Editor → New query:** paste and run each file in `supabase/migrations/`, **in filename order**:
-   1. `20261116000001_core.sql`
-   2. `20261116000002_event_sessions.sql`
-   3. `20261116000003_event_workflow.sql`
-   4. `20261116000004_api_grants.sql` (lets the website read the tables; newer Supabase projects don't do this automatically)
-   5. `20261119000005_scramble.sql` (season teams)
-   6. `20261119000006_formats.sql` (scramble, alternate shot, shamble, best ball and match play; carries over any scramble data)
-3. Run `supabase/seed.sql` for the demo season (8 players, Event 1 split across Mon Nov 2 / Tue Nov 3 with official results, Event 2 showing "Day 2 pending"). **For a clean real season**, skip the seed and run this instead:
-   ```sql
-   insert into league_settings (id, season_year) values (1, 2026);
-   select app_private.create_season_core(2026);   -- creates Events 1–5
-   ```
-   then add players in the app.
-4. **Register the commissioner** (Jim):
-   1. **Authentication → Users → Add user → Create new user.** Enter Jim's email and a password, tick **Auto Confirm User**, and click **Create user**.
-   2. In a new SQL query, with Jim's email filled in:
-      ```sql
-      insert into commissioners (user_id)
-      select id from auth.users where email = 'jim@example.com';
-      ```
-      It should report 1 row. That's what makes the account the commissioner; any other account can sign in but can't change anything.
-   3. To add a backup commissioner later, repeat both steps with their email.
-5. **Authentication → Sign In / Providers:** turn off **Allow new users to sign up**. Nobody registers through the site; you add the commissioner here.
-6. Copy the **Project URL** (the **Connect** button, or **Project Settings → Data API**) and the **publishable** key (`sb_publishable_…`, called **anon public** on older projects) from **Project Settings → API Keys**. Never use the secret / service_role key.
+**1. Upload the code to GitHub.** Replace the repo's contents with this folder: `api`, `db`, `src`, `public`, `scripts`, `tests` and the files at the top level. Delete the old `supabase` folder from the repo.
 
-> Using the Supabase CLI instead? `supabase link` then `supabase db push`, and `supabase db reset` locally runs `seed.sql` automatically.
+**2. Add Neon to the Vercel project.** In Vercel, open the JIMULATOR project → **Storage** → **Create Database** → **Neon** → Continue. Pick the free plan and a region near Minneapolis (for example *US East*). When it asks which project to connect, pick JIMULATOR and leave every environment ticked. **Leave the "prefix" box empty.** This adds `DATABASE_URL` to the project for you, so there's nothing to copy or paste.
 
-### 3. Vercel
-1. **Add New → Project →** import the GitHub repo. Framework preset: Vite (auto-detected).
-2. **Environment Variables:** add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from step 2.6. Choose type **Config**, not Secret: `VITE_` values are built into the public site, and both of these are meant to be public.
-3. Deploy. Every push to `main` redeploys.
+**3. Remove the old Supabase settings.** Vercel → project → **Settings → Environment Variables**: delete `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
 
-Tap **Commissioner** in the top menu and sign in. The device stays signed in until you tap **Sign out**. Scores live in the database either way, so Day 1 scores are waiting on Day 2. Forgot the password? In Supabase, **Authentication → Users → ⋯ → Send password recovery**, or delete the user and add them again (then rerun the `insert into commissioners` line).
+**4. Create the league in the database.** Vercel → **Storage** → your Neon database → **Open in Neon** → **SQL Editor**. Open `db/neon_setup.sql` from this folder, copy the **whole file**, paste it in, and click **Run**. That builds everything and adds the 8 golfers, 4 teams and 5 events. (To try the app with sample scores first, run `db/neon_setup_demo.sql` instead, but only in an empty database.)
+
+**5. Give Jim his login.** In the same SQL Editor, run this with Jim's real email and a starting password of 8 characters or more:
+```sql
+insert into commissioners (email, password_hash)
+values (lower('jim@example.com'), crypt('pick-a-starting-password', gen_salt('bf')));
+```
+It should say 1 row. Jim can change the password himself later (League office → **Your password**). Add a second commissioner the same way. To reset a forgotten password:
+```sql
+update commissioners set password_hash = crypt('new-password-here', gen_salt('bf'))
+where email = lower('jim@example.com');
+```
+
+**6. Redeploy.** Vercel → **Deployments** → the latest one → **⋯ → Redeploy**. Open the site. The yellow "Demo league" banner should be gone, and **Sign in** takes Jim's email and password.
+
+If the site says *Couldn't reach the league database*, check that `DATABASE_URL` is listed under Settings → Environment Variables, then redeploy.
+
+**Starting over:** in the Neon SQL Editor, run `drop schema public cascade; drop schema app_private cascade; create schema public;` and then step 4 and step 5 again. This deletes every score.
 
 ---
-
-## Before the first real event
-- **Handicap indexes:** the seed uses placeholder indexes. Update each player's current GHIN index in **League office → Players** before locking an event.
-- **Course ratings:** the seed's course ratings and slopes are placeholders. Use the 9-hole rating, slope and par your simulator software shows for the course and tees you pick.
-- **Field-size rule:** the default is **Starters** (finishers + DNF; no-shows never count). Change it in **League office → Field-size rule** if the league agrees on Finishers.
-- **New season:** in the Supabase SQL editor run `select app_private.create_season_core(2027); update league_settings set season_year = 2027;`. That creates Events 1–5 for the new season and switches the site to it; past seasons stay in the database.
-
-## Decisions worth knowing
-- **Team members who can't make it:** in 2-person card formats (scramble, alternate shot) mark the team Did not attend, or swap a player on the team before locking. In best ball and shamble a team can still finish if enough partners post scores on every hole.
-- **Shamble allowance:** the WHS has no official shamble allowance, so it uses the best-ball allowances.
-- **Rounding:** like individual play, team and match handicaps round once at the end (halves up).
-- **Handicap rounding:** the rules say convert, apply 80%, then round, so the app rounds once at the end (halves round up). WHS proper rounds the Course Handicap first; this can differ by a stroke on rare .5 cases.
-- **Lock timing:** scoring is blocked until the event is locked, and the commissioner page warns if Day 1's start time has passed without a lock. It doesn't hard-block a late lock, so a forgotten lock can't strand an event.
-- **Unresolved field sizes:** 5-, 6- or 7-player fields can be scheduled and scored, but publishing is refused until the league decides how to score them. Add rows to `points_tables` for that field size to resolve it.
-- **Ties split points** to two decimals (e.g. a three-way tie for 1st in an 8-player event is 13.33 each).
-- **DNF players** have no position and earn zero points. Under the Starters rule they still count toward field size.
 
 ## Develop and test
 ```bash
 npm install
-npm run dev        # demo league at http://localhost:5173 (no Supabase needed)
-npm test           # 72 tests: rules engine, the five acceptance checks, and the SQL migrations run in PGlite (Postgres in WASM)
-npm run build      # type-check + production build
-npx tsx scripts/generate-seed.ts   # regenerate supabase/seed.sql from src/data/demoSeed.ts
+npm run dev        # demo league at http://localhost:5173 (no server or database needed)
+npm test           # 42 tests: rules worked by hand, commissioner workflows, and the real server + SQL run against PGlite (Postgres in WASM)
+npm run build
+npx tsx scripts/generate-sql.ts   # regenerate db/neon_setup.sql and db/neon_setup_demo.sql from db/migrations and src/data/demoSeed.ts
 ```
-For local dev against Supabase, copy `.env.example` to `.env.local` and fill in the two values.
 
-The acceptance checks live in `tests/acceptance.test.ts` (through the app's data layer) and `tests/db.test.ts` (against the real migrations, RLS and seed):
-1. Monday 4 + Tuesday 4 → one result on the 8-player table.
-2. No 5th assignment to either session; no player in both sessions.
-3. Cross-day tie for 1st → 14.5 each; next player finishes 3rd.
-4. Day 1 scores survive the commissioner signing out and return on sign-in; public sees "Day 2 pending" with no scores until published.
-5. Four-player single-day event → 12, 9, 6, 3.
+The database tests drive the real server code: sign-in, wrong-password lockout, sessions, password changes, privacy (scores and fees hidden from the public), and the commissioner actions. They also play every event format through the server and check that the database and the app engine produce the same finishing order and points, including ties, a no-show team and a swapped match pairing.
 
-## Logo and app icon
-The league logo is `public/logo.jpg` (home page hero and link previews). The badge is cropped square into `public/icon-512.png`, `icon-192.png`, `apple-touch-icon.png` and `favicon-32/48.png`, and `public/manifest.webmanifest` lets players add the site to their phone's home screen (Safari: Share → Add to Home Screen; Chrome: menu → Install app). To swap the logo, replace those files with the same names and sizes.
+**Security notes:** passwords are stored as bcrypt hashes. Sessions are random tokens in an HttpOnly, Secure cookie, and only a hash of each token is stored. After 10 wrong passwords an email is locked out for 15 minutes. Changes only go through `/api/action`, which checks the session first and accepts JSON only. The database connection string never reaches the browser.
 
 ## Project layout
 ```
-src/lib/          rules engine: points, handicap, leaderboard, scheduling, standings, time zone
-src/data/         Supabase data layer, local demo store, demo season
-src/pages/        public pages (dashboard, schedule, event, rules) and commissioner office
-supabase/         migrations (tables, triggers, RLS, workflow functions) and seed.sql
-tests/            unit, acceptance and database tests
+src/lib/league.ts   the rules: scoring per format, match play, finishing order, points, standings, pot
+api/                Vercel functions: /api/league (read), /api/auth (sign in/out, password), /api/action (commissioner changes)
+api/_lib/server.ts  the server logic, shared by the functions and the tests
+db/migrations/      tables, rules and scoring in Postgres
+db/neon_setup.sql   everything in one file to paste into Neon (generated)
+src/data/           data layer (server or in-browser demo), the league + demo season
+src/pages/          public pages (home, schedule, events, rules) and the commissioner office
+tests/              rules, workflows and database tests
 ```
