@@ -73,7 +73,7 @@ export function Dashboard() {
             </tbody>
           </table>
         </div>
-        <p className="fine">Season ties: most event victories, then best combined finishing positions, then best Event 5 result. Only official results count.</p>
+        <p className="fine">Season ties: most event victories, then best combined finishing positions, then best Event 5 result. Only official results count. <a href="#/standings">Full standings →</a></p>
       </Section>
 
       <Section title="League pot" kicker={`${money(snap.settings.entry_fee)} entry per golfer`}>
@@ -371,5 +371,145 @@ export function Rules() {
       </Section>
       <p className="tagline">Five events. Four teams. Eight golfers. One championship.</p>
     </article>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Standings: team championship event by event, plus each golfer's individual results
+// ---------------------------------------------------------------------------
+export function Standings() {
+  const { snap } = useApp();
+  const events = seasonEvents(snap);
+  const standings = seasonStandings(snap.teams, events, snap.results);
+  const published = events.filter((e) => e.status === 'published');
+  const result = (teamId: string, eventId: string) => snap.results.find((r) => r.team_id === teamId && r.event_id === eventId);
+
+  return (
+    <div className="stack">
+      <header className="page-head">
+        <p className="eyebrow">{published.length} of 5 events official</p>
+        <h1>Standings</h1>
+      </header>
+
+      <Section title="Team championship" kicker={`${EVENT_POINTS.join(' / ')} points per event · max 50`}>
+        <div className="table-wrap">
+          <table className="board standings">
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Team</th>
+                {events.map((e) => (
+                  <th key={e.id} scope="col" className="num" title={FORMAT_LABEL[e.format]}>
+                    <a href={`#/events/${e.event_number}`}>E{e.event_number}</a>
+                  </th>
+                ))}
+                <th scope="col" className="num">Pts</th>
+                <th scope="col" className="num" title="Event victories">Wins</th>
+              </tr>
+            </thead>
+            <tbody>
+              {standings.map((r) => (
+                <tr key={r.team.id}>
+                  <td className="rank">{r.tied ? 'T' : ''}{r.rank}</td>
+                  <td>
+                    {r.team.name}
+                    <span className="team-players"><br />{teamPlayers(snap, r.team)}</span>
+                    {r.decidedBy && <span className="note" title={`Tiebreaker: ${r.decidedBy}`}> tiebreak</span>}
+                  </td>
+                  {events.map((e) => {
+                    const x = e.status === 'published' ? result(r.team.id, e.id) : undefined;
+                    return (
+                      <td key={e.id} className="num">
+                        {x ? <>{x.points}<span className="cell-sub">{pos(x.position, x.tied)}</span></> : <span className="muted">—</span>}
+                      </td>
+                    );
+                  })}
+                  <td className="num led">{r.points}</td>
+                  <td className="num">{r.wins}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="fine">
+          Each cell shows the points and finishing place for that event. Season ties: most event victories, then best combined
+          finishing positions, then best Event 5 result. Only official results count.
+        </p>
+      </Section>
+
+      <GolferStandings />
+    </div>
+  );
+}
+
+function GolferStandings() {
+  const { snap } = useApp();
+  const events = seasonEvents(snap);
+  const ev = (n: number) => events.find((e) => e.event_number === n);
+  const official = (n: number) => (ev(n)?.status === 'published' ? ev(n) : undefined);
+  const e3 = official(3);
+  const e4 = official(4);
+  const e5 = official(5);
+  const gross = (e: LeagueEvent | undefined, pid: string) => {
+    const c = e && snap.cards.find((x) => x.event_id === e.id && x.player_id === pid);
+    if (!c) return null;
+    return c.status === 'completed' ? String(total(c.hole_scores)) : c.status === 'dnf' ? 'DNF' : 'DNP';
+  };
+  const ms = e5 ? matches(snap, e5.id) : [];
+  const record = (pid: string) => {
+    let w = 0, t = 0, l = 0, pts = 0;
+    for (const m of ms) {
+      if (m.a !== pid && m.b !== pid) continue;
+      const mine = m.a === pid ? m.points_a : m.points_b;
+      pts += mine;
+      if (m.result === 'no_result') l++;
+      else if (mine === 1) w++;
+      else if (mine === 0.5) t++;
+      else l++;
+    }
+    return { w, t, l, pts };
+  };
+  const rows = [...snap.teams]
+    .sort((a, b) => a.team_number - b.team_number)
+    .flatMap((t) => [t.player_a, t.player_b].map((pid) => ({ pid, team: t })));
+  const any = e3 || e4 || e5;
+
+  return (
+    <Section title="Golfers" kicker="Individual results from the official events">
+      {!any ? (
+        <p className="muted">Individual results appear here once Event 3 (stroke play), Event 4 (best ball) or Event 5 (match play) is official.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="board">
+            <thead>
+              <tr>
+                <th scope="col">Golfer</th>
+                <th scope="col" className="hide-sm">Team</th>
+                {e3 && <th scope="col" className="num" title="Event 3 gross">E3 gross</th>}
+                {e4 && <th scope="col" className="num" title="Event 4 gross">E4 gross</th>}
+                {e5 && <th scope="col" className="num" title="Event 5 match record: won–tied–lost">E5 W–T–L</th>}
+                {e5 && <th scope="col" className="num" title="Event 5 match points">E5 pts</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(({ pid, team }) => {
+                const r = record(pid);
+                return (
+                  <tr key={pid}>
+                    <td>{playerName(snap, pid)}</td>
+                    <td className="muted hide-sm">{team.name}</td>
+                    {e3 && <td className="num">{gross(e3, pid) ?? '—'}</td>}
+                    {e4 && <td className="num">{gross(e4, pid) ?? '—'}</td>}
+                    {e5 && <td className="num">{r.w}–{r.t}–{r.l}</td>}
+                    {e5 && <td className="num led">{fmt(r.pts)}</td>}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="fine">Gross scores only; handicaps are never used for scoring. DNF = did not finish, DNP = did not play.</p>
+    </Section>
   );
 }

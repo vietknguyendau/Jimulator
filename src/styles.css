@@ -297,3 +297,12 @@ textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px 
   .golfer-row .row-actions { grid-column: span 2; }
 }
 .card-head { flex-wrap: wrap; }
+
+/* Standings grid */
+.standings th a { color: inherit; text-decoration: none; }
+.standings th a:hover { text-decoration: underline; }
+.cell-sub { display: block; font-size: 0.7rem; color: var(--muted); font-weight: 500; }
+section .login-list { list-style: none; padding: 0; margin: 0 0 1.25rem; }
+.login-list li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
+.login-list li .row-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+.login-list input { max-width: 12rem; }

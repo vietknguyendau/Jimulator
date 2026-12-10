@@ -6,6 +6,7 @@ import { eventPhase } from '../lib/eventPhase';
 import { EVENT_POINTS, eventOutcome, FORMAT_LABEL, holesPlayed, isTeamCard, matchList, matches, potSummary, total } from '../lib/league';
 import { formatSessionDate, formatStartTime, leagueInstant } from '../lib/time';
 import type { Card, CardStatus, LeagueEvent, Player, SimSettings, Team } from '../lib/types';
+import type { Login } from '../data/repo';
 
 // ---------------------------------------------------------------------------
 export function AdminHome() {
@@ -14,9 +15,20 @@ export function AdminHome() {
 }
 
 function SignIn() {
+  const { repo } = useApp();
+  const demo = repo.mode === 'demo';
+  const [setup, setSetup] = useState<boolean | null>(demo ? false : null);
+  useEffect(() => {
+    if (!demo) repo.needsSetup().then(setSetup, () => setSetup(false));
+  }, [repo, demo]);
+  if (setup === null) return <div className="boot"><p className="eyebrow">Checking…</p></div>;
+  return setup ? <FirstLogin onDone={() => setSetup(false)} /> : <SignInForm />;
+}
+
+function SignInForm() {
   const { repo, act } = useApp();
   const demo = repo.mode === 'demo';
-  const [email, setEmail] = useState(demo ? DEMO_COMMISSIONER.email : '');
+  const [username, setUsername] = useState(demo ? DEMO_COMMISSIONER.email : '');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   return (
@@ -30,14 +42,50 @@ function SignIn() {
         onSubmit={async (e) => {
           e.preventDefault();
           setBusy(true);
-          await act(() => repo.signIn(email, password), 'Signed in.');
+          await act(() => repo.signIn(username, password), 'Signed in.');
           setBusy(false);
         }}
       >
-        <label>Email<input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></label>
+        <label>Username<input autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} required /></label>
         <label>Password<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
         <button className="btn btn-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
-        <p className="fine">Only the league commissioner signs in. Golfers don't need an account.{demo && ` Demo login: ${DEMO_COMMISSIONER.email} / ${DEMO_COMMISSIONER.password}`}</p>
+        <p className="fine">Only commissioners sign in. Golfers don't need an account.{demo && ` Demo login: ${DEMO_COMMISSIONER.email} / ${DEMO_COMMISSIONER.password}`}</p>
+      </form>
+    </div>
+  );
+}
+
+/** Shown once, while the league has no logins at all: whoever opens it first creates the first commissioner login. */
+function FirstLogin({ onDone }: { onDone: () => void }) {
+  const { repo, act } = useApp();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const ready = username.trim().length >= 3 && password.length >= 8 && password === again;
+  return (
+    <div className="stack narrow">
+      <header className="page-head">
+        <p className="eyebrow">First-time setup</p>
+        <h1>Create the commissioner login</h1>
+      </header>
+      <form
+        className="card form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          const ok = await act(() => repo.createFirstLogin(username, password), 'Login created. You are signed in.');
+          setBusy(false);
+          if (!ok) onDone();
+        }}
+      >
+        <p>The league has no logins yet. Pick a username and password for the commissioner. You can add more logins in the League office afterwards.</p>
+        <label>Username<input autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="e.g. jim" value={username} onChange={(e) => setUsername(e.target.value)} required /></label>
+        <label>Password<input type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required /></label>
+        <label>Password again<input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} required /></label>
+        {again !== '' && again !== password && <p className="fine">The passwords don't match.</p>}
+        <button className="btn btn-primary" disabled={busy || !ready}>{busy ? 'Creating…' : 'Create login'}</button>
+        <p className="fine">Usernames are 3–60 characters: letters, numbers, and . _ - @. Passwords need at least 8 characters.</p>
       </form>
     </div>
   );
@@ -80,6 +128,7 @@ function LeagueOffice() {
       <Golfers />
       <Fees />
       <Settings />
+      {repo.mode === 'server' && <Logins />}
       {repo.mode === 'server' && <Password />}
       {repo.mode === 'demo' && (
         <Section title="Demo data">
@@ -204,6 +253,63 @@ function Settings() {
       <button className="btn btn-primary" disabled={!dirty} onClick={() => act(() => repo.updateSettings({ league_name: name.trim(), entry_fee: Number(fee), payout_note: note.trim() }), 'Settings saved.')}>
         Save settings
       </button>
+    </Section>
+  );
+}
+
+function Logins() {
+  const { repo, act } = useApp();
+  const [logins, setLogins] = useState<Login[] | null>(null);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [resetFor, setResetFor] = useState<string | null>(null);
+  const [resetPw, setResetPw] = useState('');
+  const refresh = () => repo.listLogins().then(setLogins, () => setLogins([]));
+  useEffect(() => { void refresh(); }, [repo]); // eslint-disable-line react-hooks/exhaustive-deps
+  const run = async (fn: () => Promise<unknown>, msg: string) => {
+    const ok = await act(fn, msg);
+    await refresh();
+    return ok;
+  };
+  return (
+    <Section title="Logins" kicker="Who can sign in to the League office">
+      <ul className="login-list">
+        {(logins ?? []).map((l) => (
+          <li key={l.id}>
+            <span><strong>{l.username}</strong>{l.you && <span className="muted small"> · you</span>}</span>
+            <span className="row-actions">
+              {resetFor === l.id ? (
+                <>
+                  <input type="password" aria-label={`New password for ${l.username}`} placeholder="New password (8+)" autoComplete="new-password" value={resetPw} onChange={(e) => setResetPw(e.target.value)} />
+                  <button className="btn btn-primary" disabled={resetPw.length < 8} onClick={async () => { if (await run(() => repo.resetLoginPassword(l.id, resetPw), `New password set for ${l.username}.`)) { setResetFor(null); setResetPw(''); } }}>Save</button>
+                  <button className="btn btn-quiet" onClick={() => { setResetFor(null); setResetPw(''); }}>Cancel</button>
+                </>
+              ) : (
+                <>
+                  {!l.you && <button className="btn btn-quiet" onClick={() => { setResetFor(l.id); setResetPw(''); }}>Set password</button>}
+                  {!l.you && (
+                    <button className="btn btn-quiet" onClick={() => { if (confirm(`Remove the login ${l.username}? They won't be able to sign in.`)) void run(() => repo.removeLogin(l.id), `${l.username} removed.`); }}>
+                      Remove
+                    </button>
+                  )}
+                </>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="form grid"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (await run(() => repo.addLogin(username, password), `Login ${username.trim().toLowerCase()} added.`)) { setUsername(''); setPassword(''); }
+        }}
+      >
+        <label>New username<input autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="e.g. viet" value={username} onChange={(e) => setUsername(e.target.value)} /></label>
+        <label>Password<input type="password" autoComplete="new-password" placeholder="8+ characters" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        <div className="span2"><button className="btn btn-primary" disabled={username.trim().length < 3 || password.length < 8}>Add login</button></div>
+      </form>
+      <p className="fine">Every login has full commissioner access. Share the username and password with that person directly. To change your own password, use the section below.</p>
     </Section>
   );
 }

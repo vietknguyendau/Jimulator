@@ -4,7 +4,7 @@ League manager for the JIMULATOR 2v2 Sim Golf League: 8 golfers in 4 permanent t
 
 **Stack:** React + TypeScript (Vite) on **Vercel**, a **Neon** Postgres database added through Vercel, and code on **GitHub**. The website's own server (the `api/` folder, run by Vercel) is the only thing that talks to the database. It handles the commissioner's sign-in, keeps scores private until results are published, and lets only the commissioner change anything.
 
-Until a database is connected, the app runs as a **demo league** in the browser. Demo commissioner login: `commissioner@jimulator.demo` / `jimulator`.
+Until a database is connected, the app runs as a **demo league** in the browser. Demo commissioner login: `commish` / `jimulator`.
 
 ---
 
@@ -51,18 +51,17 @@ Nothing here uses Supabase. You can delete the old Supabase project whenever you
 
 **4. Create the league in the database.** Vercel → **Storage** → your Neon database → **Open in Neon** → **SQL Editor**. Open `db/neon_setup.sql` from this folder, copy the **whole file**, paste it in, and click **Run**. That builds everything and adds the 8 golfers, 4 teams and 5 events. (To try the app with sample scores first, run `db/neon_setup_demo.sql` instead, but only in an empty database.)
 
-**5. Give Jim his login.** In the same SQL Editor, run this with Jim's real email and a starting password of 8 characters or more:
-```sql
-insert into commissioners (email, password_hash)
-values (lower('jim@example.com'), crypt('pick-a-starting-password', gen_salt('bf')));
-```
-It should say 1 row. Jim can change the password himself later (League office → **Your password**). Add a second commissioner the same way. To reset a forgotten password:
+**5. Create the first login.** Open the site → **Commissioner**. While the league has no logins, it shows **Create the commissioner login**: pick a username (for example `jim`) and a password of 8+ characters. Do this right away, because whoever opens that page first gets the first login. After that, the page only shows **Sign in**.
+
+Then, in **League office → Logins**, you can add a login for anyone else (username + password), set a new password for someone who forgot theirs, or remove a login. Every login has full commissioner access. Each person can change their own password under **Your password**.
+
+If you're ever locked out entirely, reset a password in the Neon SQL Editor:
 ```sql
 update commissioners set password_hash = crypt('new-password-here', gen_salt('bf'))
-where email = lower('jim@example.com');
+where email = lower('jim');   -- the username (the column is called email for history's sake)
 ```
 
-**6. Redeploy.** Vercel → **Deployments** → the latest one → **⋯ → Redeploy**. Open the site. The yellow "Demo league" banner should be gone, and **Sign in** takes Jim's email and password.
+**6. Redeploy** if you connected Neon after the last deploy: Vercel → **Deployments** → the latest one → **⋯ → Redeploy**. The yellow "Demo league" banner should be gone.
 
 If the site says *Couldn't reach the league database*, check that `DATABASE_URL` is listed under Settings → Environment Variables, then redeploy.
 

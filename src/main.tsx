@@ -4,7 +4,7 @@ import { AppProvider, useRoute } from './app';
 import { Layout } from './components';
 import { createRepo } from './data';
 import { AdminEvent, AdminHome } from './pages/admin';
-import { Dashboard, EventPage, Rules, Schedule } from './pages/public';
+import { Dashboard, EventPage, Rules, Schedule, Standings } from './pages/public';
 import './styles.css';
 
 function Routes() {
@@ -12,6 +12,7 @@ function Routes() {
   const [a, b, c] = route;
   let page;
   if (!a) page = <Dashboard />;
+  else if (a === 'standings') page = <Standings />;
   else if (a === 'schedule') page = <Schedule />;
   else if (a === 'rules') page = <Rules />;
   else if (a === 'events' && b) page = <EventPage n={Number(b)} />;

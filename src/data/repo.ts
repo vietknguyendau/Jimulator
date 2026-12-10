@@ -1,5 +1,13 @@
 import type { CardStatus, LeagueEvent, LeagueSettings, Player, SimSettings, Snapshot, Team } from '../lib/types';
 
+export interface Login {
+  id: string;
+  username: string;
+  created_at: string;
+  /** The login you're signed in with. */
+  you: boolean;
+}
+
 export type EventSetupPatch = Partial<Pick<LeagueEvent, 'name' | 'course_name' | 'tees' | 'par'> & { sim_settings: SimSettings }>;
 
 /** Everything the screens need from storage. Implemented by the league server (production, see api/) and a local demo store. */
@@ -8,9 +16,16 @@ export interface Repo {
   load(): Promise<Snapshot>;
   currentUser(): Promise<{ email: string } | null>;
   isCommissioner(): Promise<boolean>;
-  signIn(email: string, password: string): Promise<void>;
+  signIn(username: string, password: string): Promise<void>;
   signOut(): Promise<void>;
   changePassword(current: string, next: string): Promise<void>;
+  /** True when no commissioner login exists yet, so the first visitor to the office creates one. */
+  needsSetup(): Promise<boolean>;
+  createFirstLogin(username: string, password: string): Promise<void>;
+  listLogins(): Promise<Login[]>;
+  addLogin(username: string, password: string): Promise<void>;
+  removeLogin(id: string): Promise<void>;
+  resetLoginPassword(id: string, password: string): Promise<void>;
 
   updateSettings(patch: Partial<Pick<LeagueSettings, 'league_name' | 'entry_fee' | 'payout_note'>>): Promise<void>;
   savePlayer(p: Pick<Player, 'id' | 'name' | 'handicap_index'>): Promise<void>;

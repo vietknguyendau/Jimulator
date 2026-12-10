@@ -22,6 +22,7 @@ export function Layout({ route, children }: { route: string[]; children: ReactNo
         </a>
         <nav>
           {link('', 'Home')}
+          {link('standings', 'Standings')}
           {link('schedule', 'Schedule')}
           {link('rules', 'Rules')}
           {link('admin', 'Commissioner')}

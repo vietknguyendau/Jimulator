@@ -1,6 +1,6 @@
 // Talks to the league's server (the Vercel functions in /api, backed by Neon).
 import type { CardStatus, Snapshot } from '../lib/types';
-import { checkCard, checkTime, type EventSetupPatch, type Repo } from './repo';
+import { checkCard, checkTime, type EventSetupPatch, type Login, type Repo } from './repo';
 
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const res = await fetch(path, {
@@ -28,9 +28,21 @@ export class ApiRepo implements Repo {
   async isCommissioner() {
     return (await this.currentUser()) != null;
   }
-  async signIn(email: string, password: string) {
-    await call('/api/auth', { method: 'POST', body: { op: 'signin', email, password } });
+  async signIn(username: string, password: string) {
+    await call('/api/auth', { method: 'POST', body: { op: 'signin', username, password } });
   }
+  async needsSetup() {
+    return (await call<{ setup?: boolean }>('/api/auth')).setup === true;
+  }
+  async createFirstLogin(username: string, password: string) {
+    await call('/api/auth', { method: 'POST', body: { op: 'setup', username, password } });
+  }
+  async listLogins() {
+    return (await call<{ logins?: Login[] }>('/api/auth')).logins ?? [];
+  }
+  addLogin = (username: string, password: string) => this.act('addLogin', { username, password });
+  removeLogin = (id: string) => this.act('removeLogin', { id });
+  resetLoginPassword = (id: string, password: string) => this.act('resetLoginPassword', { id, password });
   async signOut() {
     await call('/api/auth', { method: 'POST', body: { op: 'signout' } });
   }

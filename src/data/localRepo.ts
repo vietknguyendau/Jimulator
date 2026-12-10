@@ -26,7 +26,7 @@ export function browserKV(): KV {
   }
 }
 
-export const DEMO_COMMISSIONER = { email: 'commissioner@jimulator.demo', password: 'jimulator' };
+export const DEMO_COMMISSIONER = { email: 'commish', password: 'jimulator' };
 
 const STATE_KEY = 'jimulator.2v2.demo.state.v1';
 const AUTH_KEY = 'jimulator.2v2.demo.auth.v1';
@@ -98,7 +98,7 @@ export class LocalRepo implements Repo {
   }
   async signIn(email: string, password: string) {
     if (email.trim().toLowerCase() !== DEMO_COMMISSIONER.email || password !== DEMO_COMMISSIONER.password) {
-      throw new Error('Wrong email or password.');
+      throw new Error('Wrong username or password.');
     }
     this.kv.setItem(AUTH_KEY, DEMO_COMMISSIONER.email);
   }
@@ -110,6 +110,30 @@ export class LocalRepo implements Repo {
     if (current !== DEMO_COMMISSIONER.password) throw new Error('Your current password is wrong.');
     if (next.length < 8) throw new Error('Use at least 8 characters for the new password.');
     throw new Error("The demo password can't be changed. This works once the league is on its own database.");
+  }
+
+  async needsSetup() {
+    return false;
+  }
+  async createFirstLogin() {
+    throw new Error('The demo already has a login.');
+  }
+  async listLogins() {
+    if (!this.authed()) throw new Error('Sign in first.');
+    return [{ id: 'demo', username: DEMO_COMMISSIONER.email, created_at: now(), you: true }];
+  }
+  private demoOnly(): never {
+    if (!this.authed()) throw new Error('Only the commissioner can do that.');
+    throw new Error('Logins can be added once the league is on its own database. The demo has one login.');
+  }
+  async addLogin() {
+    this.demoOnly();
+  }
+  async removeLogin() {
+    this.demoOnly();
+  }
+  async resetLoginPassword() {
+    this.demoOnly();
   }
 
   async updateSettings(patch: Parameters<Repo['updateSettings']>[0]) {

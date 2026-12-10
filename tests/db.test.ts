@@ -119,6 +119,54 @@ describe('commissioner sign-in', () => {
   });
 });
 
+describe('logins', () => {
+  it('lets the first visitor create the first login only while there are none', async () => {
+    const pg = new PGlite({ extensions: { pgcrypto } });
+    for (const f of readdirSync(join(ROOT, 'db/migrations')).sort()) await pg.exec(readFileSync(join(ROOT, 'db/migrations', f), 'utf8'));
+    await pg.exec(leagueSetupFile());
+    const db: Db = { query: async (text, params = []) => (await pg.query(text, params)).rows as never[] };
+    const server = makeServer(db);
+    const post = (body: unknown, cookie?: string) =>
+      server.auth(new Request('https://jimulator.test/api/auth', { method: 'POST', headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) }));
+    const get = async (cookie?: string) => (await server.auth(new Request('https://jimulator.test/api/auth', { headers: cookie ? { cookie } : {} }))).json();
+
+    expect((await get()).setup).toBe(true);
+    expect((await post({ op: 'setup', username: 'j', password: 'longenough' })).status).toBe(400);
+    expect((await post({ op: 'setup', username: 'Jim', password: 'short' })).status).toBe(400);
+    const made = await post({ op: 'setup', username: ' Jim ', password: 'fairway-123' });
+    expect(made.status).toBe(200);
+    const cookie = made.headers.get('set-cookie')!.split(';')[0];
+    expect(await get(cookie)).toMatchObject({ email: 'jim', setup: false, logins: [{ username: 'jim', you: true }] });
+    expect((await get()).setup).toBe(false);
+    expect((await post({ op: 'setup', username: 'intruder', password: 'longenough' })).status).toBe(409);
+    expect((await post({ op: 'signin', username: 'JIM', password: 'fairway-123' })).status).toBe(200);
+  });
+
+  it('commissioners add, reset and remove logins, but not their own', async () => {
+    const c = await connect(await freshDb(leagueSetupFile()));
+    const logins = async () => (await (await c.server.auth(c.req('/api/auth', undefined, c.cookie))).json()).logins as { id: string; username: string; you: boolean }[];
+    ok(await c.act('addLogin', { username: 'Viet', password: 'eagle-eagle' }));
+    expect(await c.act('addLogin', { username: 'viet', password: 'eagle-eagle' })).toMatch(/already a login/);
+    expect(await c.act('addLogin', { username: 'has space', password: 'eagle-eagle' })).toMatch(/Usernames/);
+    expect(await c.act('addLogin', { username: 'rudy', password: 'short' })).toMatch(/8 characters/);
+    expect(await c.act('addLogin', { username: 'rudy', password: 'eagle-eagle' }, 'public')).toMatch(/Only the commissioner/);
+    const list = await logins();
+    expect(list.map((l) => [l.username, l.you])).toEqual([[EMAIL, true], ['viet', false]]);
+
+    const viet = (await c.server.auth(c.req('/api/auth', { op: 'signin', username: 'viet', password: 'eagle-eagle' }))).headers.get('set-cookie')!.split(';')[0];
+    expect((await (await c.server.auth(c.req('/api/auth', undefined, viet))).json()).email).toBe('viet');
+    ok(await c.act('resetLoginPassword', { id: list[1].id, password: 'birdie-birdie' }));
+    expect((await (await c.server.auth(c.req('/api/auth', undefined, viet))).json()).email).toBeNull(); // signed out
+    expect((await c.signIn('viet', 'eagle-eagle')).status).toBe(401);
+    expect((await c.signIn('viet', 'birdie-birdie')).status).toBe(200);
+
+    expect(await c.act('removeLogin', { id: list[0].id })).toMatch(/own login/);
+    ok(await c.act('removeLogin', { id: list[1].id }));
+    expect((await logins()).map((l) => l.username)).toEqual([EMAIL]);
+    expect((await c.signIn('viet', 'birdie-birdie')).status).toBe(401);
+  });
+});
+
 describe('league setup', () => {
   let c: Client;
   beforeAll(async () => {

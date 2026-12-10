@@ -56,6 +56,18 @@ const optNum = (x: unknown, what: string) => {
 };
 class BadRequest extends Error {}
 
+/** Usernames: 3–60 characters, letters, numbers and . _ - @ (an email works too). Stored lowercase. */
+const username = (x: unknown) => {
+  const u = typeof x === 'string' ? x.trim().toLowerCase() : '';
+  if (!/^[a-z0-9._@+-]{3,60}$/.test(u)) throw new BadRequest('Usernames are 3–60 characters: letters, numbers, and . _ - @');
+  return u;
+};
+const newPassword = (x: unknown) => {
+  if (typeof x !== 'string' || x.length < 8) throw new BadRequest('Use at least 8 characters for the password.');
+  if (x.length > 200) throw new BadRequest('That password is too long.');
+  return x;
+};
+
 function checkHoles(holes: unknown, status: unknown) {
   if (!Array.isArray(holes) || holes.length !== 18) throw new BadRequest('A round has 18 holes.');
   for (const h of holes) if (h != null && (!Number.isInteger(h) || h < 1 || h > 20)) throw new BadRequest('Hole scores must be 1–20 strokes.');
@@ -101,7 +113,19 @@ export function makeServer(db: Db) {
 
   /** GET /api/auth — who is signed in. POST {op: signin | signout | password}. */
   async function auth(req: Request): Promise<Response> {
-    if (req.method === 'GET') return guarded(async () => json({ email: (await commissioner(req))?.email ?? null }));
+    if (req.method === 'GET') {
+      return guarded(async () => {
+        const who = await commissioner(req);
+        if (!who) {
+          const [n] = await db.query<{ n: number }>('select count(*)::int as n from public.commissioners');
+          return json({ email: null, setup: n.n === 0 });
+        }
+        const logins = await db.query<{ id: string; username: string; created_at: string }>(
+          'select id, email as username, created_at from public.commissioners order by created_at',
+        );
+        return json({ email: who.email, setup: false, logins: logins.map((l) => ({ ...l, you: l.username === who.email })) });
+      });
+    }
     const bad = needsJson(req);
     if (bad) return bad;
     return guarded(async () => {
@@ -109,10 +133,23 @@ export function makeServer(db: Db) {
       if (body.op === 'signin') {
         const token = randomBytes(32).toString('hex');
         const [r] = await db.query<{ s: string }>('select app_private.sign_in($1, $2, $3) as s', [
-          str(body.email, 'email', 320), str(body.password, 'password', 200), sha256(token),
+          str(body.username ?? body.email, 'username', 320), str(body.password, 'password', 200), sha256(token),
         ]);
         if (r.s === 'locked') return fail('Too many wrong passwords. Try again in 15 minutes.', 429);
-        if (r.s !== 'ok') return fail('Wrong email or password.', 401);
+        if (r.s !== 'ok') return fail('Wrong username or password.', 401);
+        return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, req) });
+      }
+      if (body.op === 'setup') {
+        const u = username(body.username);
+        const pw = newPassword(body.password);
+        const made = await db.query(
+          `insert into public.commissioners (email, password_hash)
+           select $1, crypt($2, gen_salt('bf')) where not exists (select 1 from public.commissioners) returning id`,
+          [u, pw],
+        );
+        if (!made.length) return fail('The first login has already been created. Sign in instead.', 409);
+        const token = randomBytes(32).toString('hex');
+        await db.query('select app_private.sign_in($1, $2, $3)', [u, pw, sha256(token)]);
         return json({ ok: true }, 200, { 'set-cookie': sessionCookie(token, req) });
       }
       if (body.op === 'signout') {
@@ -140,7 +177,8 @@ export function makeServer(db: Db) {
     if (bad) return bad;
     if (req.method !== 'POST') return fail('Use POST.', 405);
     return guarded(async () => {
-      if (!(await commissioner(req))) return fail('Only the commissioner can do that.', 401);
+      const me = await commissioner(req);
+      if (!me) return fail('Only the commissioner can do that.', 401);
       const { action: name, args = {} } = (await req.json().catch(() => ({}))) as { action?: string; args?: Record<string, unknown> };
       const a = args as Record<string, unknown>;
       const run = (sql: string, params: unknown[]) => db.query(sql, params);
@@ -227,6 +265,27 @@ export function makeServer(db: Db) {
         case 'reopenRound':
           await run(`select app_private.${name === 'submitRound' ? 'submit_round_core' : 'reopen_round_core'}($1, $2)`, [uuid(a.event_id), uuid(a.team_id)]);
           break;
+        case 'addLogin': {
+          const u = username(a.username);
+          const [dupe] = await db.query('select 1 from public.commissioners where email = $1', [u]);
+          if (dupe) throw new BadRequest(`There's already a login called ${u}.`);
+          await run(`insert into public.commissioners (email, password_hash) values ($1, crypt($2, gen_salt('bf')))`, [u, newPassword(a.password)]);
+          break;
+        }
+        case 'removeLogin': {
+          const id = uuid(a.id);
+          const [row] = await db.query<{ email: string }>('select email from public.commissioners where id = $1', [id]);
+          if (!row) throw new BadRequest('That login no longer exists.');
+          if (row.email === me.email) throw new BadRequest("You can't remove your own login. Ask another commissioner to do it.");
+          await run('delete from public.commissioners where id = $1', [id]);
+          break;
+        }
+        case 'resetLoginPassword': {
+          const id = uuid(a.id);
+          await run(`update public.commissioners set password_hash = crypt($2, gen_salt('bf')) where id = $1`, [id, newPassword(a.password)]);
+          await run(`delete from app_private.sessions where commissioner_id = $1 and token_hash <> $2`, [id, me.tokenHash]);
+          break;
+        }
         default:
           return fail('Unknown action.');
       }
