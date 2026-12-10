@@ -40,6 +40,8 @@ export interface LeagueEvent {
   season_year: number;
   event_number: number; // 1..5
   format: EventFormat;
+  /** 9 or 18. A 9-hole event uses holes 1–9 of the scorecard. */
+  holes: 9 | 18;
   name: string;
   course_name: string;
   tees: string;

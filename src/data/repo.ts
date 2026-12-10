@@ -8,7 +8,7 @@ export interface Login {
   you: boolean;
 }
 
-export type EventSetupPatch = Partial<Pick<LeagueEvent, 'name' | 'course_name' | 'tees' | 'par'> & { sim_settings: SimSettings }>;
+export type EventSetupPatch = Partial<Pick<LeagueEvent, 'name' | 'format' | 'holes' | 'course_name' | 'tees' | 'par'> & { sim_settings: SimSettings }>;
 
 /** Everything the screens need from storage. Implemented by the league server (production, see api/) and a local demo store. */
 export interface Repo {
@@ -47,11 +47,15 @@ export interface Repo {
   unpublishEvent(eventId: string): Promise<void>;
 }
 
-export function checkCard(holes: (number | null)[], status: CardStatus): void {
-  if (holes.length !== 18) throw new Error('A round has 18 holes.');
+/** Shape checks; with `eventHoles`, also that a completed round has exactly that event's holes. */
+export function checkCard(holes: (number | null)[], status: CardStatus, eventHoles?: number): void {
+  if (holes.length !== 18) throw new Error('A scorecard has 18 slots.');
   for (const h of holes) if (h != null && (!Number.isInteger(h) || h < 1 || h > 20)) throw new Error('Hole scores must be 1–20 strokes.');
   const played = holes.filter((h) => h != null).length;
-  if (status === 'completed' && played !== 18) throw new Error('A completed round needs all 18 holes.');
+  if (eventHoles != null) {
+    if (holes.slice(eventHoles).some((h) => h != null)) throw new Error(`This event is ${eventHoles} holes.`);
+    if (status === 'completed' && played !== eventHoles) throw new Error(`A completed round needs all ${eventHoles} holes.`);
+  }
   if (status === 'dna' && played > 0) throw new Error("A golfer or team that did not play can't have hole scores.");
 }
 

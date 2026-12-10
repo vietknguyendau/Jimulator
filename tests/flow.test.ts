@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { buildDemoSnapshot, cardFor, ids, leagueSnapshot } from '../src/data/demoSeed';
 import { DEMO_COMMISSIONER, LocalRepo, memoryKV, type KV } from '../src/data/localRepo';
 import { eventPhase } from '../src/lib/eventPhase';
-import { seasonStandings } from '../src/lib/league';
+import { seasonStandings, teamScore } from '../src/lib/league';
 import type { Snapshot } from '../src/lib/types';
 
 const par = Array(18).fill(4);
@@ -40,14 +40,17 @@ describe('locking creates the right scorecards', () => {
     }
     const s = await repo.load();
     const count = (n: number) => s.cards.filter((c) => c.event_id === ids.eid(n)).length;
-    expect([1, 2, 3, 4, 5].map(count)).toEqual([4, 4, 8, 8, 8]);
+    expect([1, 2, 3, 4, 5].map(count)).toEqual([4, 4, 8, 8, 4]); // Event 5 is the 9-hole scramble
   });
 
-  it('needs a course and tees, and the setup stays fixed once scores exist', async () => {
+  it('needs a course and tees; course details stay editable, format and holes fixed once locked', async () => {
     await expect(repo.lockEvent(ids.eid(1))).rejects.toThrow(/course and tees/);
     await setCourse(1);
     await repo.lockEvent(ids.eid(1));
-    await expect(repo.updateEvent(ids.eid(1), { tees: 'Black' })).rejects.toThrow(/setup is locked/);
+    await repo.updateEvent(ids.eid(1), { tees: 'Black', name: 'Event 1 – Opening Scramble' });
+    expect((await repo.load()).events[0]).toMatchObject({ tees: 'Black', name: 'Event 1 – Opening Scramble' });
+    await expect(repo.updateEvent(ids.eid(1), { format: 'best_ball' })).rejects.toThrow(/before the event is locked/);
+    await expect(repo.updateEvent(ids.eid(1), { holes: 9 })).rejects.toThrow(/before the event is locked/);
     const [c] = await cardsOf(1, 1);
     await repo.saveCard(c.id, [4, ...Array(17).fill(null)], 'pending');
     await expect(repo.unlockEvent(ids.eid(1))).rejects.toThrow(/stays locked/);
@@ -92,7 +95,7 @@ describe('a season event, start to finish', () => {
     await setCourse(3);
     await repo.lockEvent(ids.eid(3));
     const [a] = await cardsOf(3, 1);
-    await repo.saveCard(a.id, cardFor(par, 80, 1), 'completed');
+    await repo.saveCard(a.id, [...cardFor(par.slice(0, 9), 40, 1), ...Array(9).fill(null)], 'completed'); // Event 3 is 9 holes
     await expect(repo.submitRound(ids.eid(3), ids.tid(1))).rejects.toThrow(/Mark every scorecard/);
   });
 
@@ -120,7 +123,9 @@ describe('teams, pairings and fees', () => {
     await expect(repo.saveTeam({ id: ids.tid(1), name: 'x', player_a: ids.pid(2), player_b: ids.pid(1) })).rejects.toThrow(/stay together/);
   });
 
-  it('lets the commissioner change Event 5 pairings only before locking', async () => {
+  it('lets the commissioner change match play pairings only before locking', async () => {
+    await repo.updateEvent(ids.eid(5), { format: 'match_play', holes: 18 });
+    expect((await repo.load()).events[4].name).toBe('Event 5 – 18-Hole Individual Match Play Championship');
     await repo.setPairing(ids.eid(5), ids.tid(1), ids.tid(2), true);
     expect((await repo.load()).pairings.find((p) => p.team_x === ids.tid(1) && p.team_y === ids.tid(2))!.swap).toBe(true);
     await setCourse(5);
@@ -136,6 +141,23 @@ describe('teams, pairings and fees', () => {
     const pub = await repo.load();
     expect(pub.fees).toEqual([]);
     expect(pub.paidCount).toBe(2);
+  });
+});
+
+describe('9-hole events', () => {
+  it('Event 3 is 9 holes per golfer: holes 10–18 stay empty and both 9-hole scores are added', async () => {
+    await setCourse(3);
+    await repo.lockEvent(ids.eid(3));
+    const [a, b] = await cardsOf(3, 1);
+    const nine = [5, 4, 4, 5, 4, 3, 5, 4, 4]; // 38
+    await expect(repo.saveCard(a.id, [...nine, 4, ...Array(8).fill(null)], 'completed')).rejects.toThrow(/9 holes/);
+    await expect(repo.saveCard(a.id, [...nine.slice(0, 8), ...Array(10).fill(null)], 'completed')).rejects.toThrow(/all 9 holes/);
+    await repo.saveCard(a.id, [...nine, ...Array(9).fill(null)], 'completed');
+    await repo.saveCard(b.id, [...nine.map((x) => x + 1), ...Array(9).fill(null)], 'completed'); // 47
+    const s = await repo.load();
+    const e = s.events[2];
+    expect(e.holes).toBe(9);
+    expect(teamScore(s, e, s.teams[0]).score).toBe(85);
   });
 });
 

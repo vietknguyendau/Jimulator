@@ -3,6 +3,7 @@
 // the commissioner signs in with email + password and gets a session cookie.
 // Used by the Vercel functions in /api (with Neon) and by the tests (with PGlite).
 import { createHash, randomBytes } from 'node:crypto';
+import { UPGRADES } from './upgrades.js';
 
 export interface Db {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -56,6 +57,15 @@ const optNum = (x: unknown, what: string) => {
 };
 class BadRequest extends Error {}
 
+const FORMAT_NAMES: Record<string, string> = {
+  scramble: '2-Person Scramble',
+  alt_shot: 'Alternate Shot',
+  stroke_aggregate: 'Individual Stroke Play',
+  best_ball: '2-Person Best Ball',
+  match_play: 'Individual Match Play Championship',
+};
+const FORMATS = Object.keys(FORMAT_NAMES);
+
 /** Usernames: 3–60 characters, letters, numbers and . _ - @ (an email works too). Stored lowercase. */
 const username = (x: unknown) => {
   const u = typeof x === 'string' ? x.trim().toLowerCase() : '';
@@ -74,6 +84,39 @@ function checkHoles(holes: unknown, status: unknown) {
   if (!['pending', 'completed', 'dnf', 'dna'].includes(status as string)) throw new BadRequest('Invalid status.');
   return holes as (number | null)[];
 }
+
+/**
+ * Bring an existing database up to date: runs each embedded migration that hasn't been applied yet,
+ * one DO block each (a single statement), under an advisory lock so two servers can't race.
+ */
+export async function upgrade(db: Db): Promise<number[]> {
+  const applied: number[] = [];
+  for (const m of UPGRADES) {
+    const [row] = await db.query<{ done: boolean }>(
+      `select to_regclass('app_private.schema_version') is not null
+         and exists (select 1 from app_private.schema_version where version = $1) as done`,
+      [m.version],
+    ).catch(() => [{ done: false }]);
+    if (row?.done) continue;
+    await db.query(`do $upgrade$
+begin
+  perform pg_advisory_xact_lock(727274);
+  create table if not exists app_private.schema_version (version int primary key, applied_at timestamptz not null default now());
+  if not exists (select 1 from app_private.schema_version where version = ${Number(m.version)}) then
+    execute ${dollar(m.sql)};
+    insert into app_private.schema_version (version) values (${Number(m.version)}) on conflict do nothing;
+  end if;
+end
+$upgrade$`);
+    applied.push(m.version);
+  }
+  return applied;
+}
+const dollar = (sql: string) => {
+  let tag = '$m$';
+  for (let i = 0; sql.includes(tag); i++) tag = `$m${i}$`;
+  return `${tag}${sql}${tag}`;
+};
 
 export function makeServer(db: Db) {
   async function commissioner(req: Request): Promise<{ email: string; tokenHash: string } | null> {
@@ -216,7 +259,27 @@ export function makeServer(db: Db) {
             vals.push(v);
             sets.push(`${col} = $${vals.length}${cast}`);
           };
-          if ('name' in p) add('name', str(p.name, 'name'));
+          let fmt: string | null = null;
+          let holes: number | null = null;
+          if ('format' in p) {
+            if (typeof p.format !== 'string' || !FORMATS.includes(p.format)) throw new BadRequest('Choose a format.');
+            fmt = p.format;
+            add('format', fmt);
+          }
+          if ('holes' in p) {
+            if (p.holes !== 9 && p.holes !== 18) throw new BadRequest('An event is 9 or 18 holes.');
+            holes = p.holes;
+            add('holes', holes);
+          }
+          if ((fmt || holes) && !('name' in p)) {
+            const [ev] = await db.query<{ event_number: number; format: string; holes: number }>('select event_number, format, holes from public.events where id = $1', [vals[0]]);
+            if (ev) add('name', `Event ${ev.event_number} – ${holes ?? ev.holes}-Hole ${FORMAT_NAMES[fmt ?? ev.format]}`);
+          }
+          if ('name' in p) {
+            const nm = str(p.name, 'name').trim();
+            if (!nm) throw new BadRequest('Give the event a name.');
+            add('name', nm);
+          }
           if ('course_name' in p) add('course_name', str(p.course_name, 'course'));
           if ('tees' in p) add('tees', str(p.tees, 'tees', 60));
           if ('par' in p) {

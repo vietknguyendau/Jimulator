@@ -11,48 +11,78 @@ export const TEAM_COUNT = 4;
 
 export const FORMAT_LABEL: Record<EventFormat, string> = {
   scramble: '2-Person Scramble',
-  alt_shot: 'Alternate Shot (Foursomes)',
+  alt_shot: 'Alternate Shot',
   stroke_aggregate: 'Individual Stroke Play',
   best_ball: '2-Person Best Ball',
   match_play: 'Individual Match Play Championship',
 };
 
-/** The five events are fixed by the rules. */
+/** Every format an event can use. */
 export const EVENT_FORMATS: EventFormat[] = ['scramble', 'alt_shot', 'stroke_aggregate', 'best_ball', 'match_play'];
 
-export const FORMAT_RULES: Record<EventFormat, string[]> = {
-  scramble: [
-    'Both teammates hit a shot.',
-    'Select the best shot.',
-    'Both players hit their next shot from that location.',
-    'Continue until the ball is holed.',
-    'Lowest total team score wins.',
-  ],
-  alt_shot: [
-    'Teammates alternate hitting the same golf ball.',
-    'One player tees off on odd-numbered holes; the other tees off on even-numbered holes.',
-    'Players continue alternating shots until the ball is holed.',
-    'Lowest total team score wins.',
-  ],
-  stroke_aggregate: [
-    'Both teammates play their own ball for 18 holes.',
-    'Each golfer completes their own round.',
-    "Both golfers' gross scores are added together.",
-    'Lowest combined team score wins.',
-  ],
-  best_ball: [
-    'Both golfers play their own ball.',
-    'On each hole, use the lower gross score between the two teammates.',
-    'Add the 18 selected hole scores together.',
-    'Lowest team score wins.',
-  ],
-  match_play: [
-    'Each golfer competes individually against golfers from the other 3 teams.',
-    'Each golfer plays 3 head-to-head matches.',
-    'Win = 1 match point. Tie = 0.5 match points. Loss = 0 match points.',
-    "Each team's individual match points are combined to determine its final event standing.",
-  ],
-};
+/** The official five events. The commissioner can change any of them before it is locked. */
+export const OFFICIAL_EVENTS: { format: EventFormat; holes: 9 | 18; title: string }[] = [
+  { format: 'scramble', holes: 18, title: '18-Hole 2-Person Scramble' },
+  { format: 'alt_shot', holes: 18, title: '18-Hole Alternate Shot' },
+  { format: 'stroke_aggregate', holes: 9, title: '9-Hole Individual Stroke Play (Combined Team Score)' },
+  { format: 'best_ball', holes: 18, title: '18-Hole 2-Person Best Ball' },
+  { format: 'scramble', holes: 9, title: '9-Hole Scramble Championship' },
+];
+
+/** The default title for a format and length, e.g. "9-Hole Individual Stroke Play". */
+export const defaultTitle = (format: EventFormat, holes: number) => `${holes}-Hole ${FORMAT_LABEL[format]}`;
+/** The event's title without the "Event N – " prefix. */
+export const eventTitle = (e: Pick<LeagueEvent, 'name' | 'event_number' | 'format' | 'holes'>) =>
+  e.name.replace(/^Event\s+\d+\s*[–-]\s*/, '').trim() || defaultTitle(e.format, e.holes);
+export const fullEventName = (n: number, title: string) => `Event ${n} – ${title}`;
+
+export function rulesFor(format: EventFormat, holes: number): string[] {
+  const all = `all ${holes} holes`;
+  switch (format) {
+    case 'scramble':
+      return [
+        'Both teammates hit a tee shot.',
+        'Select the best shot.',
+        'Both players hit from the selected location.',
+        'Continue until the ball is holed.',
+        `Repeat for ${all}.`,
+        'Lowest team gross score wins.',
+      ];
+    case 'alt_shot':
+      return [
+        'Teammates alternate hitting the same golf ball.',
+        'One player tees off on odd-numbered holes.',
+        'The other player tees off on even-numbered holes.',
+        'Continue alternating shots until the ball is holed.',
+        `Complete ${all}.`,
+        'Lowest team gross score wins.',
+      ];
+    case 'stroke_aggregate':
+      return [
+        `Each teammate plays their own individual ball for ${holes} holes.`,
+        `Both golfers complete their own separate ${holes}-hole round.`,
+        "Record each player's gross score.",
+        `Add both players' ${holes}-hole scores together.`,
+        ...(holes === 9 ? ["The combined score represents the team's 18-hole total. Example: Player 1 shoots 42, Player 2 shoots 45, combined team score 87."] : []),
+        'Lowest combined team gross score wins.',
+      ];
+    case 'best_ball':
+      return [
+        'Both teammates play their own individual ball.',
+        `Each player completes ${all}.`,
+        'Use the lower gross score between the two players on each hole.',
+        `Add the ${holes} selected hole scores together.`,
+        'Lowest team total wins.',
+      ];
+    case 'match_play':
+      return [
+        'Each golfer competes individually against golfers from the other 3 teams.',
+        'Each golfer plays 3 head-to-head matches, hole by hole.',
+        'Win = 1 match point. Tie = 0.5 match points. Loss = 0 match points.',
+        "Each team's individual match points are combined to determine its final event standing.",
+      ];
+  }
+}
 
 /** Scramble and alternate shot: one card per team. The others: one card per golfer. */
 export const isTeamCard = (f: EventFormat) => f === 'scramble' || f === 'alt_shot';
@@ -61,7 +91,10 @@ export const higherIsBetter = (f: EventFormat) => f === 'match_play';
 
 export const holesPlayed = (h: (number | null)[]) => h.filter((x) => x != null).length;
 export const total = (h: (number | null)[]) => h.reduce<number>((t, x) => t + (x ?? 0), 0);
-const complete = (c: Card | undefined) => !!c && c.status === 'completed' && holesPlayed(c.hole_scores) === HOLES;
+/** A finished round: every hole of the event scored, nothing beyond it. */
+export const isComplete = (hole_scores: (number | null)[], holes: number) =>
+  hole_scores.slice(0, holes).every((x) => x != null) && hole_scores.slice(holes).every((x) => x == null);
+const complete = (c: Card | undefined, holes: number) => !!c && c.status === 'completed' && isComplete(c.hole_scores, holes);
 
 // ---------------------------------------------------------------------------
 // Event 5: matches from separate rounds, hole by hole
@@ -97,12 +130,12 @@ export function matchList(teams: Team[], pairings: Pairing[], eventId: string): 
   return out;
 }
 
-export function playMatch(ca: Card | undefined, cb: Card | undefined): Pick<Match, 'margin' | 'winner' | 'forfeit' | 'result' | 'points_a' | 'points_b'> & { aWins: boolean | null } {
-  const okA = complete(ca);
-  const okB = complete(cb);
+export function playMatch(ca: Card | undefined, cb: Card | undefined, holes = HOLES): Pick<Match, 'margin' | 'winner' | 'forfeit' | 'result' | 'points_a' | 'points_b'> & { aWins: boolean | null } {
+  const okA = complete(ca, holes);
+  const okB = complete(cb, holes);
   if (okA && okB) {
     let margin = 0;
-    for (let h = 0; h < HOLES; h++) margin += Math.sign(cb!.hole_scores[h]! - ca!.hole_scores[h]!);
+    for (let h = 0; h < holes; h++) margin += Math.sign(cb!.hole_scores[h]! - ca!.hole_scores[h]!);
     const aWins = margin > 0 ? true : margin < 0 ? false : null;
     return {
       margin, winner: null, forfeit: false, result: 'played', aWins,
@@ -117,10 +150,10 @@ export function playMatch(ca: Card | undefined, cb: Card | undefined): Pick<Matc
   return { margin: 0, winner: null, forfeit: false, result: 'no_result', aWins: null, points_a: 0, points_b: 0 };
 }
 
-export function matches(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, eventId: string): Match[] {
+export function matches(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, eventId: string, holes = HOLES): Match[] {
   const card = (pid: string) => s.cards.find((c) => c.event_id === eventId && c.player_id === pid);
   return matchList(s.teams, s.pairings, eventId).map((m) => {
-    const r = playMatch(card(m.a), card(m.b));
+    const r = playMatch(card(m.a), card(m.b), holes);
     return { ...m, ...r, winner: r.aWins === true ? m.a : r.aWins === false ? m.b : null };
   });
 }
@@ -137,7 +170,8 @@ export interface TeamScore {
   resolved: boolean;
 }
 
-export function teamScore(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, e: Pick<LeagueEvent, 'id' | 'format'>, team: Team): TeamScore {
+export function teamScore(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, e: Pick<LeagueEvent, 'id' | 'format' | 'holes'>, team: Team): TeamScore {
+  const n = e.holes ?? HOLES;
   const cards = s.cards.filter((c) => c.event_id === e.id && c.team_id === team.id);
   const resolved = cards.length > 0 && cards.every((c) => c.status !== 'pending');
   const byPlayer = (pid: string) => cards.find((c) => c.player_id === pid);
@@ -145,17 +179,17 @@ export function teamScore(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, e: 
     case 'scramble':
     case 'alt_shot': {
       const c = cards.find((x) => x.player_id == null);
-      return { team_id: team.id, score: complete(c) ? total(c!.hole_scores) : null, resolved };
+      return { team_id: team.id, score: complete(c, n) ? total(c!.hole_scores) : null, resolved };
     }
     case 'stroke_aggregate': {
       const a = byPlayer(team.player_a);
       const b = byPlayer(team.player_b);
-      return { team_id: team.id, score: complete(a) && complete(b) ? total(a!.hole_scores) + total(b!.hole_scores) : null, resolved };
+      return { team_id: team.id, score: complete(a, n) && complete(b, n) ? total(a!.hole_scores) + total(b!.hole_scores) : null, resolved };
     }
     case 'best_ball': {
       const rounds = [byPlayer(team.player_a), byPlayer(team.player_b)].filter((c) => c && c.status !== 'dna') as Card[];
       let sum = 0;
-      for (let h = 0; h < HOLES; h++) {
+      for (let h = 0; h < n; h++) {
         const scores = rounds.map((c) => c.hole_scores[h]).filter((x): x is number => x != null);
         if (!scores.length) return { team_id: team.id, score: null, resolved };
         sum += Math.min(...scores);
@@ -164,7 +198,7 @@ export function teamScore(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, e: 
     }
     case 'match_play': {
       let pts = 0;
-      for (const m of matches(s, e.id)) {
+      for (const m of matches(s, e.id, n)) {
         if (m.team_a === team.id) pts += m.points_a;
         if (m.team_b === team.id) pts += m.points_b;
       }

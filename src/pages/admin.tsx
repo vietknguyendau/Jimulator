@@ -3,9 +3,9 @@ import { useApp } from '../app';
 import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers } from '../components';
 import { DEMO_COMMISSIONER } from '../data/localRepo';
 import { eventPhase } from '../lib/eventPhase';
-import { EVENT_POINTS, eventOutcome, FORMAT_LABEL, holesPlayed, isTeamCard, matchList, matches, potSummary, total } from '../lib/league';
+import { defaultTitle, EVENT_FORMATS, EVENT_POINTS, eventOutcome, eventTitle, FORMAT_LABEL, fullEventName, isComplete, holesPlayed, isTeamCard, matchList, matches, potSummary, total } from '../lib/league';
 import { formatSessionDate, formatStartTime, leagueInstant } from '../lib/time';
-import type { Card, CardStatus, LeagueEvent, Player, SimSettings, Team } from '../lib/types';
+import type { Card, CardStatus, EventFormat, LeagueEvent, Player, SimSettings, Team } from '../lib/types';
 import type { Login } from '../data/repo';
 
 // ---------------------------------------------------------------------------
@@ -104,7 +104,7 @@ function LeagueOffice() {
         <button className="btn" onClick={() => act(() => repo.signOut(), 'Signed out. Saved scores stay saved.')}>Sign out</button>
       </header>
 
-      <Section title="Events" kicker="Five events · fixed formats">
+      <Section title="Events" kicker="Five events · tap one to edit it">
         <ul className="admin-events">
           {events.map((e) => {
             const played = snap.rounds.filter((r) => r.event_id === e.id && r.status === 'submitted').length;
@@ -113,7 +113,7 @@ function LeagueOffice() {
                 <a href={`#/admin/events/${e.event_number}`}>
                   <span className="ev-num">{e.event_number}</span>
                   <span className="ev-body">
-                    <strong>{FORMAT_LABEL[e.format]}</strong>
+                    <strong>{eventTitle(e)}</strong>
                     <span className="muted small">{e.course_name || 'Course not set'} · {played} of 4 teams submitted</span>
                   </span>
                   <PhaseBadge phase={eventPhase(e, snap.rounds)} />
@@ -156,7 +156,7 @@ function Teams() {
       <div className="player-list">
         {[...snap.teams].sort((a, b) => a.team_number - b.team_number).map((t) => <TeamRow key={t.id} t={t} />)}
       </div>
-      <p className="fine">Teams stay together for all 5 events; golfers can't be swapped once play has started. Golfer A and B decide the default Event 5 pairings (A vs A, B vs B).</p>
+      <p className="fine">Teams stay together for all 5 events; golfers can't be swapped once play has started. Golfer A and B decide the default match play pairings (A vs A, B vs B).</p>
     </Section>
   );
 }
@@ -355,7 +355,7 @@ export function AdminEvent({ n }: { n: number }) {
     <div className="stack">
       <header className="page-head">
         <p className="eyebrow"><a href="#/admin">League office</a> · Event {e.event_number} of 5</p>
-        <h1>{FORMAT_LABEL[e.format]}</h1>
+        <h1>{eventTitle(e)}</h1>
         <div className="row gap">
           <PhaseBadge phase={eventPhase(e, snap.rounds)} />
           <a className="btn btn-quiet" href={`#/events/${e.event_number}`}>Public page</a>
@@ -398,9 +398,13 @@ const SIM_FIELDS: { key: keyof SimSettings; label: string; placeholder: string }
 ];
 
 function Setup({ e }: { e: LeagueEvent }) {
-  const { repo, act } = useApp();
-  const locked = e.status !== 'draft';
+  const { snap, repo, act, toast } = useApp();
+  const draft = e.status === 'draft';
+  const played = snap.rounds.some((r) => r.event_id === e.id && r.status === 'submitted') || snap.cards.some((c) => c.event_id === e.id && c.status !== 'pending');
   const init = () => ({
+    title: eventTitle(e),
+    format: e.format,
+    holes: e.holes,
     course_name: e.course_name, tees: e.tees,
     par: (e.par ?? Array(18).fill(null)).map((v) => (v == null ? '' : String(v))),
     sim: { ...e.sim_settings },
@@ -408,37 +412,67 @@ function Setup({ e }: { e: LeagueEvent }) {
   const [f, setF] = useState(init);
   useEffect(() => setF(init()), [e]); // eslint-disable-line react-hooks/exhaustive-deps
   const parNums = f.par.map((v) => (v.trim() === '' ? null : Number(v)));
-  const save = () =>
-    act(
+  const base = init();
+  const dirty = JSON.stringify({ ...f, title: f.title.trim(), course_name: f.course_name.trim(), tees: f.tees.trim() }) !== JSON.stringify(base);
+  // Picking a new format or length suggests a matching title, unless the title was customised.
+  const pick = (format: EventFormat, holes: 9 | 18) =>
+    setF((cur) => ({ ...cur, format, holes, title: cur.title.trim() === defaultTitle(cur.format, cur.holes) || cur.title === base.title ? defaultTitle(format, holes) : cur.title }));
+  const save = () => {
+    const changed = f.format !== e.format || f.holes !== e.holes;
+    if (changed && !confirm(`Change Event ${e.event_number} to ${f.holes}-hole ${FORMAT_LABEL[f.format]}? The rules and scorecards for this event will follow.`)) return;
+    if (!f.title.trim()) return void toast('Give the event a name.', 'error');
+    void act(
       () =>
         repo.updateEvent(e.id, {
+          name: fullEventName(e.event_number, f.title.trim()),
+          ...(f.format !== e.format ? { format: f.format } : {}),
+          ...(f.holes !== e.holes ? { holes: f.holes } : {}),
           course_name: f.course_name.trim(), tees: f.tees.trim(),
           par: parNums.every((v) => v == null) ? null : parNums, sim_settings: f.sim,
         }),
-      'Event setup saved.',
+      'Event saved.',
     );
+  };
   return (
-    <Section title="Course & simulator" kicker="Step 1 · same for every team">
-      {locked && <p className="locked-note">Locked. Every team plays this course, these tees and these settings.</p>}
+    <Section title="Format, course & simulator" kicker="Step 1 · same for every team">
+      {!draft && played && (
+        <p className="locked-note">Teams have already played this event. You can still edit the course, tees and settings, for example to fix a typo, but every team should have played the same setup.</p>
+      )}
       <div className="form grid">
-        <label className="span2">Course<input disabled={locked} value={f.course_name} onChange={(x) => setF({ ...f, course_name: x.target.value })} placeholder="e.g. Pebble Beach Golf Links" /></label>
-        <label>Tees<input disabled={locked} value={f.tees} onChange={(x) => setF({ ...f, tees: x.target.value })} /></label>
+        <label className="span2">Event name<input value={f.title} onChange={(x) => setF({ ...f, title: x.target.value })} placeholder={defaultTitle(f.format, f.holes)} /></label>
+        <label>Format
+          <select value={f.format} disabled={!draft} onChange={(x) => pick(x.target.value as EventFormat, f.holes)}>
+            {EVENT_FORMATS.map((k) => <option key={k} value={k}>{FORMAT_LABEL[k]}</option>)}
+          </select>
+        </label>
+        <label>Holes
+          <select value={f.holes} disabled={!draft} onChange={(x) => pick(f.format, Number(x.target.value) as 9 | 18)}>
+            <option value={18}>18 holes</option>
+            <option value={9}>9 holes</option>
+          </select>
+        </label>
+        {!draft && <p className="fine span2">The format and number of holes can only change before the event is locked.</p>}
+        <label className="span2">Course<input value={f.course_name} onChange={(x) => setF({ ...f, course_name: x.target.value })} placeholder="e.g. Pebble Beach Golf Links" /></label>
+        <label>Tees<input value={f.tees} onChange={(x) => setF({ ...f, tees: x.target.value })} /></label>
         {SIM_FIELDS.map((s) => (
           <label key={s.key}>{s.label}
-            <input disabled={locked} value={f.sim[s.key]} placeholder={s.placeholder} onChange={(x) => setF({ ...f, sim: { ...f.sim, [s.key]: x.target.value } })} />
+            <input value={f.sim[s.key]} placeholder={s.placeholder} onChange={(x) => setF({ ...f, sim: { ...f.sim, [s.key]: x.target.value } })} />
           </label>
         ))}
       </div>
-      <fieldset className="par-row" disabled={locked}>
-        <legend>Par by hole (optional, shown on scorecards){parNums.every((v) => v != null) ? ` · ${total(parNums)}` : ''}</legend>
-        {f.par.map((v, i) => (
+      <fieldset className="par-row">
+        <legend>Par by hole (optional, shown on scorecards){parNums.slice(0, f.holes).every((v) => v != null) ? ` · ${total(parNums.slice(0, f.holes))}` : ''}</legend>
+        {f.par.slice(0, f.holes).map((v, i) => (
           <label key={i}>{i + 1}
             <input inputMode="numeric" aria-label={`Par hole ${i + 1}`} value={v}
               onChange={(x) => setF({ ...f, par: f.par.map((y, j) => (j === i ? x.target.value.replace(/\D/g, '').slice(0, 1) : y)) })} />
           </label>
         ))}
       </fieldset>
-      {!locked && <button className="btn btn-primary" onClick={save}>Save setup</button>}
+      <div className="row gap">
+        <button className="btn btn-primary" disabled={!dirty} onClick={save}>Save event</button>
+        {dirty && <button className="btn btn-quiet" onClick={() => setF(init())}>Undo changes</button>}
+      </div>
     </Section>
   );
 }
@@ -484,7 +518,7 @@ function Pairings({ e }: { e: LeagueEvent }) {
   const count = new Map<string, number>();
   for (const m of matchList(snap.teams, snap.pairings, e.id)) for (const id of [m.a, m.b]) count.set(id, (count.get(id) ?? 0) + 1);
   return (
-    <Section title="Match pairings" kicker="Event 5 · each golfer plays one golfer from each other team">
+    <Section title="Match pairings" kicker="Match play · each golfer plays one golfer from each other team">
       {locked && <p className="locked-note">Locked with the event setup.</p>}
       <ul className="pair-list">
         {pairs.map(([x, y]) => {
@@ -535,7 +569,7 @@ function LockStep({ e }: { e: LeagueEvent }) {
             className="btn btn-primary"
             disabled={problems.length > 0}
             onClick={() => {
-              if (confirm('Lock the course, tees and simulator settings for every team?')) void act(() => repo.lockEvent(e.id), 'Event locked. Scorecards are ready.');
+              if (confirm("Lock the event and create the scorecards? The format and number of holes can't change after this.")) void act(() => repo.lockEvent(e.id), 'Event locked. Scorecards are ready.');
             }}
           >
             Lock setup
@@ -586,8 +620,9 @@ function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
       holes[i] = n != null && Number.isFinite(n) ? Math.trunc(n) : null;
       let status = d.status;
       const played = holesPlayed(holes);
-      if (played === 18 && (status === 'pending' || status === 'dnf')) status = 'completed';
-      if (played < 18 && status === 'completed') status = 'pending';
+      const full = isComplete(holes, e.holes);
+      if (full && (status === 'pending' || status === 'dnf')) status = 'completed';
+      if (!full && status === 'completed') status = 'pending';
       if (played > 0 && status === 'dna') status = 'pending';
       return { ...cur, [id]: { holes, status, dirty: true } };
     });
@@ -626,15 +661,15 @@ function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
           <div key={c.id} className={`card18 ${d.dirty ? 'unsaved' : ''}`}>
             <div className="card18-head">
               <strong>{label(c)}</strong>
-              <span className="muted small">Out {sub(out)} · In {sub(inn)} · <span className="led">Total {holesPlayed(d.holes) ? total(d.holes) : '—'}</span></span>
+              <span className="muted small">{e.holes === 18 && <>Out {sub(out)} · In {sub(inn)} · </>}<span className="led">Total {holesPlayed(d.holes) ? total(d.holes) : '—'}</span>{e.holes === 9 && ' · 9 holes'}</span>
               <select aria-label={`${label(c)} status`} disabled={!editable} value={d.status} onChange={(x) => setStatus(c.id, x.target.value as CardStatus)}>
                 <option value="pending">In progress</option>
-                <option value="completed" disabled={holesPlayed(d.holes) < 18}>Completed</option>
+                <option value="completed" disabled={!isComplete(d.holes, e.holes)}>Completed</option>
                 <option value="dnf">Did not finish</option>
                 <option value="dna">Did not play</option>
               </select>
             </div>
-            {[0, 9].map((startHole) => (
+            {(e.holes === 9 ? [0] : [0, 9]).map((startHole) => (
               <div key={startHole} className="holes9">
                 {d.holes.slice(startHole, startHole + 9).map((h, k) => {
                   const i = startHole + k;
@@ -783,7 +818,7 @@ function Finalize({ e }: { e: LeagueEvent }) {
 
 function MatchPreview({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const ms = matches(snap, e.id);
+  const ms = matches(snap, e.id, e.holes);
   return (
     <ul className="match-list">
       {ms.map((m, i) => {

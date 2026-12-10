@@ -9,8 +9,8 @@ const teams: Team[] = [
   { id: 't3', team_number: 3, name: 'Team 3', player_a: 'walter', player_b: 'rudy' },
   { id: 't4', team_number: 4, name: 'Team 4', player_a: 'jim', player_b: 'travis' },
 ];
-const ev = (format: EventFormat, n = 1): LeagueEvent => ({
-  id: `e${n}`, season_year: 2026, event_number: n, format, name: '', course_name: 'x', tees: 'x', par: null,
+const ev = (format: EventFormat, n = 1, holesN: 9 | 18 = 18): LeagueEvent => ({
+  id: `e${n}`, season_year: 2026, event_number: n, format, holes: holesN, name: '', course_name: 'x', tees: 'x', par: null,
   sim_settings: { green_speed: '', fairway_firmness: '', wind: '', putting: '', mulligans: '' }, status: 'locked', locked_at: null, published_at: null,
 });
 const holes = (gross: number) => Array.from({ length: 18 }, (_, i) => Math.floor(gross / 18) + (i < gross % 18 ? 1 : 0));
@@ -149,5 +149,27 @@ describe('season standings', () => {
 describe('entry fees', () => {
   it('$20 per golfer, $160 expected', () => {
     expect(potSummary(20, 8, 5)).toEqual({ expected: 160, collected: 100, paid: 5, golfers: 8 });
+  });
+});
+
+describe('9-hole events', () => {
+  const nine = (gross: number) => [...Array.from({ length: 9 }, (_, i) => Math.floor(gross / 9) + (i < gross % 9 ? 1 : 0)), ...Array(9).fill(null)];
+  it('9-hole scramble: the team card over 9 holes', () => {
+    const e = ev('scramble', 1, 9);
+    expect(teamScore(snap([card('e1', 't1', null, nine(33))]), e, teams[0]).score).toBe(33);
+    // An 18-hole card doesn't count as a finished 9-hole round.
+    expect(teamScore(snap([card('e1', 't1', null, holes(68))]), e, teams[0]).score).toBeNull();
+  });
+  it("9-hole stroke play: both golfers' 9-hole scores added (42 + 45 = 87)", () => {
+    const e = ev('stroke_aggregate', 1, 9);
+    const s = snap([card('e1', 't1', 'donnie', nine(42)), card('e1', 't1', 'viet', nine(45))]);
+    expect(teamScore(s, e, teams[0]).score).toBe(87);
+  });
+  it('9-hole best ball: the lower score on each of 9 holes', () => {
+    const e = ev('best_ball', 1, 9);
+    const a = [4, 5, 4, 3, 5, 4, 4, 5, 4, ...Array(9).fill(null)];
+    const b = [5, 4, 4, 4, 4, 5, 3, 5, 5, ...Array(9).fill(null)];
+    const s = snap([card('e1', 't1', 'donnie', a), card('e1', 't1', 'viet', b)]);
+    expect(teamScore(s, e, teams[0]).score).toBe(4 + 4 + 4 + 3 + 4 + 4 + 3 + 5 + 4);
   });
 });

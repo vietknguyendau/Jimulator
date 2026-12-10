@@ -7,7 +7,7 @@ import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { makeServer, type Db } from '../api/_lib/server';
+import { makeServer, upgrade, type Db } from '../api/_lib/server';
 import { leagueSetupFile, seedDemoFile } from '../scripts/generate-sql';
 import { buildDemoSnapshot, cardFor, ids } from '../src/data/demoSeed';
 import { eventOutcome } from '../src/lib/league';
@@ -167,6 +167,58 @@ describe('logins', () => {
   });
 });
 
+describe('editing events', () => {
+  it('changes the format before lock, and the new format decides cards and scoring', async () => {
+    const c = await connect(await freshDb(leagueSetupFile()));
+    ok(await c.act('updateEvent', { event_id: ids.eid(2), patch: { format: 'best_ball', course_name: 'Bandon Dunes', tees: 'Green' } }));
+    expect(await c.act('updateEvent', { event_id: ids.eid(2), patch: { format: 'bogus' } })).toMatch(/Choose a format/);
+    let s = await c.snapshot(false);
+    expect(s.events[1]).toMatchObject({ format: 'best_ball', holes: 18, name: 'Event 2 – 18-Hole 2-Person Best Ball', course_name: 'Bandon Dunes' });
+    ok(await c.act('updateEvent', { event_id: ids.eid(2), patch: { holes: 9, name: 'Event 2 – Twilight Nine' } }));
+    expect((await c.snapshot(false)).events[1]).toMatchObject({ holes: 9, name: 'Event 2 – Twilight Nine' });
+    expect(await c.act('updateEvent', { event_id: ids.eid(2), patch: { holes: 12 } })).toMatch(/9 or 18/);
+    expect(await c.act('updateEvent', { event_id: ids.eid(2), patch: { name: '  ' } })).toMatch(/name/);
+    ok(await c.act('lockEvent', { event_id: ids.eid(2) }));
+    s = await c.snapshot(true);
+    expect(s.cards.filter((x) => x.event_id === ids.eid(2) && x.player_id)).toHaveLength(8); // one card per golfer
+    ok(await c.act('unlockEvent', { event_id: ids.eid(2) }));
+    ok(await c.act('updateEvent', { event_id: ids.eid(2), patch: { format: 'match_play' } }));
+    ok(await c.act('setPairing', { event_id: ids.eid(2), team_x: ids.tid(1), team_y: ids.tid(2), swap: true }));
+    expect((await c.snapshot(false)).pairings.filter((p) => p.event_id === ids.eid(2))).toHaveLength(1);
+  });
+
+  it('upgrades a database set up before this change, once, and moves it to the official events', async () => {
+    const pg = new PGlite({ extensions: { pgcrypto } });
+    for (const f of ['001_league.sql', '002_scoring.sql', '003_server.sql']) await pg.exec(readFileSync(join(ROOT, 'db/migrations', f), 'utf8'));
+    // The league as the first Neon setup created it.
+    await pg.exec(`
+      insert into events (id, season_year, event_number, format, name) values
+        ('${ids.eid(1)}', 2026, 1, 'scramble', 'Event 1 – 2-Person Scramble'),
+        ('${ids.eid(2)}', 2026, 2, 'alt_shot', 'Event 2 – Alternate Shot (Foursomes)'),
+        ('${ids.eid(3)}', 2026, 3, 'stroke_aggregate', 'Event 3 – Individual Stroke Play'),
+        ('${ids.eid(4)}', 2026, 4, 'best_ball', 'Event 4 – 2-Person Best Ball'),
+        ('${ids.eid(5)}', 2026, 5, 'match_play', 'Event 5 – Individual Match Play Championship');
+    `);
+    const db: Db = { query: async (text, params = []) => (await pg.query(text, params)).rows as never[] };
+    await expect(pg.query(`update events set format = 'scramble' where event_number = 3`)).rejects.toThrow(/official_format/);
+    expect(await upgrade(db)).toEqual([4]);
+    expect(await upgrade(db)).toEqual([]);
+    const rows = (await pg.query<{ format: string; holes: number; name: string }>(`select format, holes, name from events order by event_number`)).rows;
+    expect(rows).toEqual([
+      { format: 'scramble', holes: 18, name: 'Event 1 – 18-Hole 2-Person Scramble' },
+      { format: 'alt_shot', holes: 18, name: 'Event 2 – 18-Hole Alternate Shot' },
+      { format: 'stroke_aggregate', holes: 9, name: 'Event 3 – 9-Hole Individual Stroke Play (Combined Team Score)' },
+      { format: 'best_ball', holes: 18, name: 'Event 4 – 18-Hole 2-Person Best Ball' },
+      { format: 'scramble', holes: 9, name: 'Event 5 – 9-Hole Scramble Championship' },
+    ]);
+    const snap = (await pg.query<{ s: { events: { holes: number }[] } }>(`select app_private.snapshot(false) s`)).rows[0].s;
+    expect(snap.events.map((e) => e.holes)).toEqual([18, 18, 9, 18, 9]);
+    // A fresh setup from db/neon_setup.sql already includes it.
+    const fresh = await freshDb(leagueSetupFile());
+    expect(await upgrade({ query: async (t, p = []) => (await fresh.query(t, p)).rows as never[] })).toEqual([]);
+  });
+});
+
 describe('league setup', () => {
   let c: Client;
   beforeAll(async () => {
@@ -182,16 +234,18 @@ describe('league setup', () => {
       [3, 'Walter', 8.6, 'Rudy', 17],
       [4, 'Jim', 13.7, 'Travis', 16],
     ]);
-    expect(s.events.map((e) => e.format)).toEqual(['scramble', 'alt_shot', 'stroke_aggregate', 'best_ball', 'match_play']);
-    expect(s.events[4].name).toBe('Event 5 – Individual Match Play Championship');
+    expect(s.events.map((e) => [e.format, e.holes])).toEqual([['scramble', 18], ['alt_shot', 18], ['stroke_aggregate', 9], ['best_ball', 18], ['scramble', 9]]);
+    expect(s.events.map((e) => e.name)).toEqual([
+      'Event 1 – 18-Hole 2-Person Scramble', 'Event 2 – 18-Hole Alternate Shot', 'Event 3 – 9-Hole Individual Stroke Play (Combined Team Score)',
+      'Event 4 – 18-Hole 2-Person Best Ball', 'Event 5 – 9-Hole Scramble Championship',
+    ]);
     expect(s.rounds).toHaveLength(20);
-    expect(s.pairings).toHaveLength(6);
+    expect(s.pairings).toHaveLength(0);
     expect(s.settings).toMatchObject({ season_year: 2026, entry_fee: 20 });
   });
 
-  it('keeps the formats fixed, teams one per golfer, and the league at 8', async () => {
+  it('keeps teams one per golfer, and the league at 8', async () => {
     expect(await c.act('saveTeam', { id: ids.tid(1), name: 'Team 1', player_a: ids.pid(1), player_b: ids.pid(3) })).toMatch(/only one team/);
-    await expect(c.sql(`update events set format = 'scramble' where event_number = 3`)).rejects.toThrow(/official_format/);
     await expect(c.sql(`insert into players (name) values ('Ninth')`)).rejects.toThrow(/8 golfers/);
   });
 
@@ -255,7 +309,7 @@ describe('demo seed', () => {
   it('only the commissioner can change anything', async () => {
     expect(await c.act('publishEvent', { event_id: ids.eid(2) }, 'public')).toMatch(/Only the commissioner/);
     expect(await c.act('updateEvent', { event_id: ids.eid(3), patch: { name: 'hacked' } }, 'public')).toMatch(/Only the commissioner/);
-    expect((await c.snapshot(false)).events[2].name).toBe('Event 3 – Individual Stroke Play');
+    expect((await c.snapshot(false)).events[2].name).toBe('Event 3 – 9-Hole Individual Stroke Play (Combined Team Score)');
     expect(await c.act('dropTables', {})).toMatch(/Unknown action/);
     expect(await c.act('publishEvent', { event_id: "x'; drop table cards; --" })).toMatch(/Invalid/);
   });
@@ -267,7 +321,10 @@ describe('demo seed', () => {
   it('locks the setup and freezes submitted rounds', async () => {
     const com = await c.snapshot(true);
     const card = (team: number) => com.cards.find((x) => x.event_id === ids.eid(2) && x.team_id === ids.tid(team))!;
-    expect(await c.act('updateEvent', { event_id: ids.eid(2), patch: { tees: 'Black' } })).toMatch(/setup is locked/);
+    ok(await c.act('updateEvent', { event_id: ids.eid(2), patch: { tees: 'Black', course_name: 'TPC Sawgrass (Stadium)' } }));
+    expect((await c.snapshot(false)).events[1]).toMatchObject({ tees: 'Black', course_name: 'TPC Sawgrass (Stadium)' });
+    expect(await c.act('updateEvent', { event_id: ids.eid(2), patch: { format: 'scramble' } })).toMatch(/before the event is locked/);
+    await expect(c.sql(`update events set event_number = 9 where id = $1`, [ids.eid(3)])).rejects.toThrow(/can't be changed/);
     expect(await c.act('saveCard', { card_id: card(3).id, holes: Array(18).fill(null), status: 'dna' })).toMatch(/submitted/);
     expect(await c.act('saveCard', { card_id: card(2).id, holes: [4, 4, 4, ...Array(15).fill(null)], status: 'completed' })).toMatch(/all 18 holes/);
     expect(await c.act('saveCard', { card_id: card(2).id, holes: Array(18).fill(99), status: 'completed' })).toMatch(/1–20/);
@@ -285,20 +342,19 @@ describe('every event format: database matches the app engine', () => {
     await c.sql(`update events set course_name = 'Test Links', tees = 'White'`);
   }, 60_000);
 
-  const par = Array(18).fill(4);
-  const roundFor = (gross: number, seed: number) => cardFor(par, gross, seed);
-
   async function play(eventNo: number, scores: Record<string, { gross: number; seed: number } | 'dna' | 'dnf'>, tie?: number[]) {
     const ev = ids.eid(eventNo);
     ok(await c.act('lockEvent', { event_id: ev }));
     let s = await c.snapshot(true);
+    const n = s.events.find((x) => x.id === ev)!.holes;
+    const roundFor = (gross: number, seed: number) => [...cardFor(Array(n).fill(4), gross, seed), ...Array(18 - n).fill(null)];
     for (const card of s.cards.filter((x) => x.event_id === ev)) {
       const team = s.teams.find((t) => t.id === card.team_id)!;
       const key = card.player_id ? s.players.find((p) => p.id === card.player_id)!.name : `Team ${team.team_number}`;
       const sc = scores[key];
       if (sc == null) throw new Error(`no score for ${key}`);
       const [holes, status] =
-        sc === 'dna' ? [Array(18).fill(null), 'dna'] : sc === 'dnf' ? [[...roundFor(40, 1).slice(0, 9), ...Array(9).fill(null)], 'dnf'] : [roundFor(sc.gross, sc.seed), 'completed'];
+        sc === 'dna' ? [Array(18).fill(null), 'dna'] : sc === 'dnf' ? [[...roundFor(n * 4 + 4, 1).slice(0, 5), ...Array(13).fill(null)], 'dnf'] : [roundFor(sc.gross, sc.seed), 'completed'];
       ok(await c.act('saveCard', { card_id: card.id, holes, status }));
     }
     for (let t = 1; t <= 4; t++) ok(await c.act('submitRound', { event_id: ev, team_id: ids.tid(t) }));
@@ -332,12 +388,13 @@ describe('every event format: database matches the app engine', () => {
     ]);
   });
 
-  it('Event 3 stroke play: both golfers added; a DNF leaves the team without a score', async () => {
+  it("Event 3 stroke play over 9 holes: both golfers' scores added; a DNF leaves the team without a score", async () => {
     const got = await play(3, {
-      Donnie: { gross: 80, seed: 1 }, Viet: { gross: 92, seed: 2 }, Austin: { gross: 82, seed: 3 }, Mike: { gross: 88, seed: 4 },
-      Walter: { gross: 79, seed: 5 }, Rudy: 'dnf', Jim: { gross: 84, seed: 7 }, Travis: { gross: 87, seed: 8 },
+      Donnie: { gross: 40, seed: 1 }, Viet: { gross: 47, seed: 2 }, Austin: { gross: 41, seed: 3 }, Mike: { gross: 44, seed: 4 },
+      Walter: { gross: 39, seed: 5 }, Rudy: 'dnf', Jim: { gross: 42, seed: 7 }, Travis: { gross: 44, seed: 8 },
     });
-    expect(got.map((r) => [r.team_id, r.score, r.points])).toEqual([[ids.tid(2), 170, 10], [ids.tid(4), 171, 7], [ids.tid(1), 172, 5], [ids.tid(3), null, 0]]);
+    // Team 2: 41 + 44 = 85 · Team 4: 42 + 44 = 86 · Team 1: 40 + 47 = 87 · Team 3: Rudy didn't finish → no score
+    expect(got.map((r) => [r.team_id, r.score, r.points])).toEqual([[ids.tid(2), 85, 10], [ids.tid(4), 86, 7], [ids.tid(1), 87, 5], [ids.tid(3), null, 0]]);
   });
 
   it('Event 4 best ball: the lower gross on each hole', async () => {
@@ -347,14 +404,41 @@ describe('every event format: database matches the app engine', () => {
     }, [2, 1]);
   });
 
-  it('Event 5 match play: 12 matches from separate rounds, with a swapped pairing and a no-show', async () => {
-    ok(await c.act('setPairing', { event_id: ids.eid(5), team_x: ids.tid(4), team_y: ids.tid(1), swap: true }));
-    expect((await c.snapshot(false)).pairings.filter((p) => p.event_id === ids.eid(5))).toHaveLength(6);
-    const got = await play(5, {
-      Donnie: { gross: 78, seed: 1 }, Viet: { gross: 88, seed: 2 }, Austin: { gross: 80, seed: 3 }, Mike: { gross: 86, seed: 4 },
-      Walter: { gross: 77, seed: 5 }, Rudy: { gross: 90, seed: 6 }, Jim: 'dna', Travis: { gross: 85, seed: 8 },
-    }, [3, 2]);
-    expect(got.map((r) => [r.team_id, r.score, r.points])).toEqual([[ids.tid(1), 4, 10], [ids.tid(3), 3, 7], [ids.tid(2), 3, 5], [ids.tid(4), 2, 3]]);
+  it('Event 5 Scramble Championship: lowest 9-hole team card wins', async () => {
+    const got = await play(5, { 'Team 1': { gross: 33, seed: 1 }, 'Team 2': { gross: 31, seed: 2 }, 'Team 3': { gross: 34, seed: 3 }, 'Team 4': { gross: 32, seed: 4 } });
+    expect(got.map((r) => [r.team_id, r.score, r.points])).toEqual([[ids.tid(2), 31, 10], [ids.tid(4), 32, 7], [ids.tid(1), 33, 5], [ids.tid(3), 34, 3]]);
+  });
+});
+
+describe('match play, if the commissioner picks it', () => {
+  it('12 matches from separate 9-hole rounds, with a swapped pairing and a no-show; database matches the app engine', async () => {
+    const c = await connect(await freshDb(leagueSetupFile()));
+    const ev = ids.eid(5);
+    ok(await c.act('updateEvent', { event_id: ev, patch: { format: 'match_play', course_name: 'Test Links', tees: 'White' } }));
+    ok(await c.act('setPairing', { event_id: ev, team_x: ids.tid(4), team_y: ids.tid(1), swap: true }));
+    ok(await c.act('lockEvent', { event_id: ev }));
+    let s = await c.snapshot(true);
+    expect(s.events[4]).toMatchObject({ format: 'match_play', holes: 9, name: 'Event 5 – 9-Hole Individual Match Play Championship' });
+    const gross: Record<string, number | 'dna'> = { Donnie: 38, Viet: 44, Austin: 40, Mike: 43, Walter: 37, Rudy: 45, Jim: 'dna', Travis: 42 };
+    for (const card of s.cards.filter((x) => x.event_id === ev)) {
+      const g = gross[s.players.find((p) => p.id === card.player_id)!.name];
+      ok(await c.act('saveCard', g === 'dna'
+        ? { card_id: card.id, holes: Array(18).fill(null), status: 'dna' }
+        : { card_id: card.id, holes: [...cardFor(Array(9).fill(4), g, card.player_id!.charCodeAt(35)), ...Array(9).fill(null)], status: 'completed' }));
+    }
+    for (let t = 1; t <= 4; t++) ok(await c.act('submitRound', { event_id: ev, team_id: ids.tid(t) }));
+    s = await c.snapshot(true);
+    const e = s.events[4];
+    let out = eventOutcome(s, e);
+    const open = out.ties.find((t) => !t.ruled);
+    if (open) {
+      ok(await c.act('setTieOrder', { event_id: ev, order: open.team_ids.map((team_id, i) => ({ team_id, tiebreak: i + 1 })) }));
+      out = eventOutcome(await c.snapshot(true), e);
+    }
+    expect(out.blockers).toEqual([]);
+    ok(await c.act('publishEvent', { event_id: ev }));
+    const got = (await c.snapshot(false)).results.filter((r) => r.event_id === ev).sort((a, b) => a.position - b.position);
+    expect(got.map((r) => [r.team_id, r.position, r.score, r.points])).toEqual(out.results.map((r) => [r.team_id, r.position, r.score, r.points]));
     expect(got.reduce((t, r) => t + (r.score as number), 0)).toBe(12);
   });
 });

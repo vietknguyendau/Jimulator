@@ -14,17 +14,17 @@ Until a database is connected, the app runs as a **demo league** in the browser.
 |---|---|
 | 8 golfers, 4 permanent teams: Donnie & Viet, Austin & Mike, Walter & Rudy, Jim & Travis | Set up by `db/neon_setup.sql`. A golfer can be on one team only, and teams can't change once play starts. |
 | Handicaps only balanced the teams; **gross scoring**, no adjustments | Handicaps are shown for reference only and never used in scoring. |
-| 5 fixed events: Scramble, Alternate Shot, Individual Stroke Play, Best Ball, Individual Match Play | Each event's format is fixed by the database. |
+| Official five events: 1 · 18-hole 2-person scramble, 2 · 18-hole alternate shot, 3 · 9-hole individual stroke play (combined), 4 · 18-hole 2-person best ball, 5 · 9-hole scramble championship | Set up this way. The commissioner can edit any event: name, course, tees, par and simulator settings at any time; format and 9 or 18 holes until the event is locked. |
 | Each team schedules and plays separately; same course, tees and simulator settings | Every team gets its own date and tee time per event. The commissioner locks the course and settings before the first team plays. |
-| 18 holes | Scorecards are 18 holes, split front 9 / back 9 for easy entry. |
+| 9 or 18 holes per event | Scorecards show 9 or 18 holes to match the event (18 split front 9 / back 9). |
 | Scramble / Alternate Shot: lowest team score | One team card per team. |
-| Stroke Play: both golfers' gross added | One card per golfer; both must finish. |
-| Best Ball: lower gross on each hole, 18 holes added | One card per golfer; if a partner doesn't play, the other's ball counts. |
-| Match Play: each golfer plays one golfer from each other team (3 matches); win 1, tie ½, loss 0; team totals decide the event | 12 matches, scored hole by hole from each golfer's own round (teams play on different days). The commissioner sets who plays whom for each pair of teams. A golfer without a complete round loses the match. |
+| Stroke Play: both golfers' gross added (Event 3: two 9-hole rounds, e.g. 42 + 45 = 87) | One card per golfer; both must finish. |
+| Best Ball: lower gross on each hole, added up | One card per golfer; if a partner doesn't play, the other's ball counts. |
+| Match Play (optional format the commissioner can pick): each golfer plays one golfer from each other team; win 1, tie ½, loss 0 | 12 matches, scored hole by hole from each golfer's own round. The commissioner sets who plays whom. |
 | Scores submitted after each event | The commissioner enters each team's scores and taps **Submit**. Scores stay private until all four teams have played and results are published, so later teams can't see the number to beat. |
 | Event points: 10 / 7 / 5 / 3, to the team | Awarded when the commissioner publishes. |
 | Event ties: agreed tiebreaker before points | The app flags any tie and the commissioner sets the finishing order before publishing. Results show "tie ruled". |
-| Season: most points; ties → most event wins → best combined finishes → best Event 5 result | Home page standings. |
+| Season: most points; ties → most event wins → best combined finishes → best Event 5 result | **Standings** page (and the home page). |
 | $20 entry, $160 expected, payouts TBD | The commissioner ticks who has paid. The public sees only the pot total and the payout note. |
 
 **Decisions you can change:** a team without a complete score in an event (for example, a no-show) finishes last and earns **0 points**. In match play, a golfer with no complete round loses all 3 matches by forfeit.
@@ -60,6 +60,8 @@ If you're ever locked out entirely, reset a password in the Neon SQL Editor:
 update commissioners set password_hash = crypt('new-password-here', gen_salt('bf'))
 where email = lower('jim');   -- the username (the column is called email for history's sake)
 ```
+
+**Updates install themselves.** When new code changes the database (like 9-hole events), the site applies the change on its own the first time it runs. There's nothing to paste into Neon.
 
 **6. Redeploy** if you connected Neon after the last deploy: Vercel → **Deployments** → the latest one → **⋯ → Redeploy**. The yellow "Demo league" banner should be gone.
 

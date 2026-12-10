@@ -2,7 +2,7 @@ import { useApp } from '../app';
 import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers, TeeTime } from '../components';
 import { eventPhase } from '../lib/eventPhase';
 import {
-  EVENT_POINTS, FORMAT_LABEL, FORMAT_RULES, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, total,
+  EVENT_POINTS, eventTitle, rulesFor, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, total,
 } from '../lib/league';
 import { leagueToday } from '../lib/time';
 import type { LeagueEvent, Snapshot } from '../lib/types';
@@ -30,7 +30,7 @@ export function Dashboard() {
         <p className="eyebrow hero-season">2v2 Sim Golf League · {published} of 5 events official</p>
         <div className="progress" aria-label={`${published} of 5 events complete`}>
           {events.map((e) => (
-            <a key={e.id} href={`#/events/${e.event_number}`} className={`pip pip-${eventPhase(e, snap.rounds).kind}`} title={FORMAT_LABEL[e.format]}>
+            <a key={e.id} href={`#/events/${e.event_number}`} className={`pip pip-${eventPhase(e, snap.rounds).kind}`} title={eventTitle(e)}>
               <span>{e.event_number}</span>
             </a>
           ))}
@@ -90,7 +90,7 @@ function NextUp({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
   const phase = eventPhase(e, snap.rounds);
   return (
-    <Section kicker={`Event ${e.event_number} of 5`} title={FORMAT_LABEL[e.format]} actions={<PhaseBadge phase={phase} />}>
+    <Section kicker={`Event ${e.event_number} of 5`} title={eventTitle(e)} actions={<PhaseBadge phase={phase} />}>
       {e.course_name && <p className="muted">{e.course_name} · {e.tees} tees</p>}
       <ul className="tee-list">
         {roundsFor(snap, e.id).map((r) => (
@@ -121,7 +121,7 @@ export function Schedule() {
           <div className="card-head">
             <div>
               <p className="eyebrow">Event {e.event_number}</p>
-              <h2>{FORMAT_LABEL[e.format]}</h2>
+              <h2>{eventTitle(e)}</h2>
             </div>
             <PhaseBadge phase={eventPhase(e, snap.rounds)} />
           </div>
@@ -151,7 +151,7 @@ export function EventPage({ n }: { n: number }) {
     <div className="stack">
       <header className="page-head">
         <p className="eyebrow">Event {e.event_number} of 5</p>
-        <h1>{FORMAT_LABEL[e.format]}</h1>
+        <h1>{eventTitle(e)}</h1>
         <PhaseBadge phase={phase} />
       </header>
 
@@ -167,7 +167,7 @@ export function EventPage({ n }: { n: number }) {
       {phase.kind === 'official' && <Results e={e} />}
 
       <Section title="Format" kicker="Gross scoring · no handicap adjustments">
-        <ul>{FORMAT_RULES[e.format].map((r) => <li key={r}>{r}</li>)}</ul>
+        <ul>{rulesFor(e.format, e.holes).map((r) => <li key={r}>{r}</li>)}</ul>
       </Section>
 
       <Section title="Tee times" kicker="Each team plays separately · Central time">
@@ -257,7 +257,7 @@ function GolferTotals({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
   const cards = snap.cards.filter((c) => c.event_id === e.id && c.player_id);
   return (
-    <Section title="Golfers" kicker="Each golfer's own 18-hole gross">
+    <Section title="Golfers" kicker={`Each golfer's own ${e.holes}-hole gross`}>
       <div className="table-wrap">
         <table className="board">
           <thead><tr><th scope="col">Golfer</th><th scope="col">Team</th><th scope="col" className="num">Gross</th></tr></thead>
@@ -280,7 +280,7 @@ function GolferTotals({ e }: { e: LeagueEvent }) {
 
 function MatchCards({ e }: { e: LeagueEvent }) {
   const { snap } = useApp();
-  const ms = matches(snap, e.id);
+  const ms = matches(snap, e.id, e.holes);
   const verdict = (m: (typeof ms)[number]) => {
     if (m.result === 'no_result') return 'No result';
     if (!m.winner) return 'Halved';
@@ -331,11 +331,11 @@ export function Rules() {
           <li>{snap.settings.payout_note}</li>
         </ul>
       </Section>
-      <Section title="3. Five-event schedule">
-        {(['scramble', 'alt_shot', 'stroke_aggregate', 'best_ball', 'match_play'] as const).map((f, i) => (
-          <div key={f} className="rule-event">
-            <h3>Event {i + 1} – {FORMAT_LABEL[f]}</h3>
-            <ul>{FORMAT_RULES[f].map((r) => <li key={r}>{r}</li>)}</ul>
+      <Section title="3. Official five events">
+        {seasonEvents(snap).map((e) => (
+          <div key={e.id} className="rule-event">
+            <h3>Event {e.event_number} – {eventTitle(e)}</h3>
+            <ul>{rulesFor(e.format, e.holes).map((r) => <li key={r}>{r}</li>)}</ul>
           </div>
         ))}
       </Section>
@@ -363,7 +363,7 @@ export function Rules() {
         <ol>
           <li>Most event victories.</li>
           <li>Best combined finishing positions across all five events.</li>
-          <li>Best result in Event 5 (Individual Match Play).</li>
+          <li>Best result in Event 5 ({eventTitle(seasonEvents(snap).find((x) => x.event_number === 5) ?? seasonEvents(snap)[4])}).</li>
         </ol>
       </Section>
       <Section title="7. League championship">
@@ -399,7 +399,7 @@ export function Standings() {
                 <th scope="col">#</th>
                 <th scope="col">Team</th>
                 {events.map((e) => (
-                  <th key={e.id} scope="col" className="num" title={FORMAT_LABEL[e.format]}>
+                  <th key={e.id} scope="col" className="num" title={eventTitle(e)}>
                     <a href={`#/events/${e.event_number}`}>E{e.event_number}</a>
                   </th>
                 ))}
@@ -444,40 +444,33 @@ export function Standings() {
 
 function GolferStandings() {
   const { snap } = useApp();
-  const events = seasonEvents(snap);
-  const ev = (n: number) => events.find((e) => e.event_number === n);
-  const official = (n: number) => (ev(n)?.status === 'published' ? ev(n) : undefined);
-  const e3 = official(3);
-  const e4 = official(4);
-  const e5 = official(5);
-  const gross = (e: LeagueEvent | undefined, pid: string) => {
-    const c = e && snap.cards.find((x) => x.event_id === e.id && x.player_id === pid);
-    if (!c) return null;
+  // Official events where each golfer plays their own ball.
+  const individual = seasonEvents(snap).filter((e) => e.status === 'published' && !isTeamCard(e.format));
+  const gross = (e: LeagueEvent, pid: string) => {
+    const c = snap.cards.find((x) => x.event_id === e.id && x.player_id === pid);
+    if (!c) return '—';
     return c.status === 'completed' ? String(total(c.hole_scores)) : c.status === 'dnf' ? 'DNF' : 'DNP';
   };
-  const ms = e5 ? matches(snap, e5.id) : [];
-  const record = (pid: string) => {
+  const record = (e: LeagueEvent, pid: string) => {
     let w = 0, t = 0, l = 0, pts = 0;
-    for (const m of ms) {
+    for (const m of matches(snap, e.id, e.holes)) {
       if (m.a !== pid && m.b !== pid) continue;
       const mine = m.a === pid ? m.points_a : m.points_b;
       pts += mine;
-      if (m.result === 'no_result') l++;
-      else if (mine === 1) w++;
+      if (mine === 1) w++;
       else if (mine === 0.5) t++;
       else l++;
     }
-    return { w, t, l, pts };
+    return `${w}–${t}–${l} (${fmt(pts)})`;
   };
   const rows = [...snap.teams]
     .sort((a, b) => a.team_number - b.team_number)
     .flatMap((t) => [t.player_a, t.player_b].map((pid) => ({ pid, team: t })));
-  const any = e3 || e4 || e5;
 
   return (
     <Section title="Golfers" kicker="Individual results from the official events">
-      {!any ? (
-        <p className="muted">Individual results appear here once Event 3 (stroke play), Event 4 (best ball) or Event 5 (match play) is official.</p>
+      {!individual.length ? (
+        <p className="muted">Each golfer's own scores appear here once an event where golfers play their own ball (like Event 3 stroke play or Event 4 best ball) is official.</p>
       ) : (
         <div className="table-wrap">
           <table className="board">
@@ -485,26 +478,21 @@ function GolferStandings() {
               <tr>
                 <th scope="col">Golfer</th>
                 <th scope="col" className="hide-sm">Team</th>
-                {e3 && <th scope="col" className="num" title="Event 3 gross">E3 gross</th>}
-                {e4 && <th scope="col" className="num" title="Event 4 gross">E4 gross</th>}
-                {e5 && <th scope="col" className="num" title="Event 5 match record: won–tied–lost">E5 W–T–L</th>}
-                {e5 && <th scope="col" className="num" title="Event 5 match points">E5 pts</th>}
+                {individual.map((e) => (
+                  <th key={e.id} scope="col" className="num" title={eventTitle(e)}>
+                    E{e.event_number} {e.format === 'match_play' ? 'W–T–L' : `gross (${e.holes})`}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ pid, team }) => {
-                const r = record(pid);
-                return (
-                  <tr key={pid}>
-                    <td>{playerName(snap, pid)}</td>
-                    <td className="muted hide-sm">{team.name}</td>
-                    {e3 && <td className="num">{gross(e3, pid) ?? '—'}</td>}
-                    {e4 && <td className="num">{gross(e4, pid) ?? '—'}</td>}
-                    {e5 && <td className="num">{r.w}–{r.t}–{r.l}</td>}
-                    {e5 && <td className="num led">{fmt(r.pts)}</td>}
-                  </tr>
-                );
-              })}
+              {rows.map(({ pid, team }) => (
+                <tr key={pid}>
+                  <td>{playerName(snap, pid)}</td>
+                  <td className="muted hide-sm">{team.name}</td>
+                  {individual.map((e) => <td key={e.id} className="num">{e.format === 'match_play' ? record(e, pid) : gross(e, pid)}</td>)}
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>

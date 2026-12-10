@@ -1,6 +1,6 @@
 // Demo/offline store: the same rules as the league database, kept in browser storage.
 // Used when the league server isn't available (local dev, or no database connected yet), and by the tests.
-import { eventOutcome, isTeamCard } from '../lib/league';
+import { defaultTitle, EVENT_FORMATS, eventOutcome, fullEventName, isTeamCard } from '../lib/league';
 import type { CardStatus, Snapshot } from '../lib/types';
 import { checkCard, checkTime, type EventSetupPatch, type Repo } from './repo';
 
@@ -180,10 +180,17 @@ export class LocalRepo implements Repo {
   async updateEvent(eventId: string, patch: EventSetupPatch) {
     this.mutate((s) => {
       const e = this.event(s, eventId);
-      const setup: (keyof EventSetupPatch)[] = ['course_name', 'tees', 'par', 'sim_settings'];
-      if (e.status !== 'draft' && setup.some((k) => k in patch && JSON.stringify(patch[k]) !== JSON.stringify(e[k]))) {
-        throw new RuleError("This event's setup is locked. Unlock it before changing the course, tees or simulator settings.");
+      const fmtChange = patch.format != null && patch.format !== e.format;
+      const holesChange = patch.holes != null && patch.holes !== e.holes;
+      if (fmtChange || holesChange) {
+        if (e.status !== 'draft') {
+          throw new RuleError('The format and number of holes can only be changed before the event is locked. Unlock it first (only possible before any scores are entered).');
+        }
+        if (fmtChange && !EVENT_FORMATS.includes(patch.format!)) throw new RuleError('Choose a format.');
+        if (holesChange && patch.holes !== 9 && patch.holes !== 18) throw new RuleError('An event is 9 or 18 holes.');
+        if (!('name' in patch)) e.name = fullEventName(e.event_number, defaultTitle(patch.format ?? e.format, patch.holes ?? e.holes));
       }
+      if (patch.name != null && !patch.name.trim()) throw new RuleError('Give the event a name.');
       Object.assign(e, patch);
     });
   }
@@ -254,7 +261,7 @@ export class LocalRepo implements Repo {
       if (s.rounds.find((r) => r.event_id === c.event_id && r.team_id === c.team_id)?.status === 'submitted') {
         throw new RuleError("This team's round is submitted. Reopen it to change a score.");
       }
-      checkCard(holes, status);
+      checkCard(holes, status, e.holes);
       Object.assign(c, { hole_scores: holes, status, updated_at: now() });
     });
   }
