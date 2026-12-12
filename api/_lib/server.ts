@@ -307,9 +307,12 @@ export function makeServer(db: Db) {
         case 'setPairing':
           await run('select app_private.set_pairing($1, $2, $3, $4)', [uuid(a.event_id), uuid(a.team_x), uuid(a.team_y), a.swap === true]);
           break;
-        case 'saveCard':
-          await run('update public.cards set hole_scores = $2::smallint[], status = $3 where id = $1', [uuid(a.card_id), checkHoles(a.holes, a.status), a.status]);
+        case 'saveCard': {
+          const gt = a.gross_total == null ? null : a.gross_total;
+          if (gt != null && (typeof gt !== 'number' || !Number.isInteger(gt))) throw new BadRequest('Enter the total as a whole number.');
+          await run('update public.cards set hole_scores = $2::smallint[], status = $3, gross_total = $4 where id = $1', [uuid(a.card_id), checkHoles(a.holes, a.status), a.status, gt]);
           break;
+        }
         case 'setShowdowns': {
           if (!Array.isArray(a.pairs) || a.pairs.length > 4) throw new BadRequest('Invalid showdowns.');
           const pairs = a.pairs.map((p: Record<string, unknown>) => ({ team_x: uuid(p.team_x, 'team'), team_y: uuid(p.team_y, 'team') }));

@@ -2,7 +2,7 @@ import { useApp } from '../app';
 import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers, TeeTime } from '../components';
 import { eventPhase } from '../lib/eventPhase';
 import {
-  EVENT_POINTS, eventTitle, rulesFor, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, showdownRecords, total,
+  cardTotal, EVENT_POINTS, eventTitle, rulesFor, higherIsBetter, isTeamCard, matches, potSummary, seasonStandings, showdownRecords, total,
 } from '../lib/league';
 import { leagueToday } from '../lib/time';
 import { ShowdownList } from '../showdown';
@@ -272,12 +272,12 @@ function GolferTotals({ e }: { e: LeagueEvent }) {
           <thead><tr><th scope="col">Golfer</th><th scope="col">Team</th><th scope="col" className="num">Gross</th></tr></thead>
           <tbody>
             {cards
-              .sort((a, b) => (a.status === 'completed' ? total(a.hole_scores) : 999) - (b.status === 'completed' ? total(b.hole_scores) : 999))
+              .sort((a, b) => (a.status === 'completed' ? cardTotal(a) : 999) - (b.status === 'completed' ? cardTotal(b) : 999))
               .map((c) => (
                 <tr key={c.id} className={c.status === 'completed' ? '' : 'dim'}>
                   <td>{playerName(snap, c.player_id)}</td>
                   <td className="muted">{teamName(snap, c.team_id)}</td>
-                  <td className="num">{c.status === 'completed' ? total(c.hole_scores) : c.status === 'dnf' ? 'DNF' : 'Did not play'}</td>
+                  <td className="num">{c.status === 'completed' ? cardTotal(c) : c.status === 'dnf' ? 'DNF' : 'Did not play'}</td>
                 </tr>
               ))}
           </tbody>
@@ -460,7 +460,7 @@ function GolferStandings() {
   const gross = (e: LeagueEvent, pid: string) => {
     const c = snap.cards.find((x) => x.event_id === e.id && x.player_id === pid);
     if (!c) return '—';
-    return c.status === 'completed' ? String(total(c.hole_scores)) : c.status === 'dnf' ? 'DNF' : 'DNP';
+    return c.status === 'completed' ? String(cardTotal(c)) : c.status === 'dnf' ? 'DNF' : 'DNP';
   };
   const record = (e: LeagueEvent, pid: string) => {
     let w = 0, t = 0, l = 0, pts = 0;

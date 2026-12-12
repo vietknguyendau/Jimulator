@@ -94,7 +94,12 @@ export const total = (h: (number | null)[]) => h.reduce<number>((t, x) => t + (x
 /** A finished round: every hole of the event scored, nothing beyond it. */
 export const isComplete = (hole_scores: (number | null)[], holes: number) =>
   hole_scores.slice(0, holes).every((x) => x != null) && hole_scores.slice(holes).every((x) => x == null);
-const complete = (c: Card | undefined, holes: number) => !!c && c.status === 'completed' && isComplete(c.hole_scores, holes);
+const complete = (c: Card | undefined, holes: number) =>
+  !!c && c.status === 'completed' && (c.gross_total != null || isComplete(c.hole_scores, holes));
+/** A round's gross: the entered total, or the holes added up. */
+export const cardTotal = (c: Pick<Card, 'hole_scores' | 'gross_total'>) => c.gross_total ?? total(c.hole_scores);
+/** Formats where a total alone is enough (no hole-by-hole comparison). */
+export const totalOnlyAllowed = (f: EventFormat) => f === 'scramble' || f === 'alt_shot' || f === 'stroke_aggregate';
 
 // ---------------------------------------------------------------------------
 // Event 5: matches from separate rounds, hole by hole
@@ -179,12 +184,12 @@ export function teamScore(s: Pick<Snapshot, 'teams' | 'pairings' | 'cards'>, e: 
     case 'scramble':
     case 'alt_shot': {
       const c = cards.find((x) => x.player_id == null);
-      return { team_id: team.id, score: complete(c, n) ? total(c!.hole_scores) : null, resolved };
+      return { team_id: team.id, score: complete(c, n) ? cardTotal(c!) : null, resolved };
     }
     case 'stroke_aggregate': {
       const a = byPlayer(team.player_a);
       const b = byPlayer(team.player_b);
-      return { team_id: team.id, score: complete(a, n) && complete(b, n) ? total(a!.hole_scores) + total(b!.hole_scores) : null, resolved };
+      return { team_id: team.id, score: complete(a, n) && complete(b, n) ? cardTotal(a!) + cardTotal(b!) : null, resolved };
     }
     case 'best_ball': {
       const rounds = [byPlayer(team.player_a), byPlayer(team.player_b)].filter((c) => c && c.status !== 'dna') as Card[];

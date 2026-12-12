@@ -1,4 +1,5 @@
-import type { CardStatus, LeagueEvent, LeagueSettings, Player, SimSettings, Snapshot, Team } from '../lib/types';
+import type { CardStatus, EventFormat, LeagueEvent, LeagueSettings, Player, SimSettings, Snapshot, Team } from '../lib/types';
+import { totalOnlyAllowed } from '../lib/league';
 
 export interface Login {
   id: string;
@@ -38,7 +39,8 @@ export interface Repo {
   lockEvent(eventId: string): Promise<void>;
   unlockEvent(eventId: string): Promise<void>;
 
-  saveCard(cardId: string, holes: (number | null)[], status: CardStatus): Promise<void>;
+  /** Save a scorecard: hole-by-hole, or (with `grossTotal`) just the round's total where the format allows it. */
+  saveCard(cardId: string, holes: (number | null)[], status: CardStatus, grossTotal?: number | null): Promise<void>;
   submitRound(eventId: string, teamId: string): Promise<void>;
   reopenRound(eventId: string, teamId: string): Promise<void>;
   /** Replace an event's showdowns (head-to-head matchups). Each team at most once per event. */
@@ -50,15 +52,25 @@ export interface Repo {
 }
 
 /** Shape checks; with `eventHoles`, also that a completed round has exactly that event's holes. */
-export function checkCard(holes: (number | null)[], status: CardStatus, eventHoles?: number): void {
+export function checkCard(holes: (number | null)[], status: CardStatus, eventHoles?: number, totalGiven = false): void {
   if (holes.length !== 18) throw new Error('A scorecard has 18 slots.');
   for (const h of holes) if (h != null && (!Number.isInteger(h) || h < 1 || h > 20)) throw new Error('Hole scores must be 1–20 strokes.');
   const played = holes.filter((h) => h != null).length;
   if (eventHoles != null) {
     if (holes.slice(eventHoles).some((h) => h != null)) throw new Error(`This event is ${eventHoles} holes.`);
-    if (status === 'completed' && played !== eventHoles) throw new Error(`A completed round needs all ${eventHoles} holes.`);
+    if (status === 'completed' && played !== eventHoles && !totalGiven) throw new Error(`A completed round needs all ${eventHoles} holes.`);
   }
   if (status === 'dna' && played > 0) throw new Error("A golfer or team that did not play can't have hole scores.");
+}
+
+export function checkTotal(grossTotal: number | null | undefined, holes: (number | null)[], status: CardStatus, eventHoles: number, format: EventFormat): void {
+  if (grossTotal == null) return;
+  if (!totalOnlyAllowed(format)) throw new Error('Best ball and match play are scored hole by hole, so enter every hole.');
+  if (holes.some((h) => h != null)) throw new Error('Enter either a total or hole-by-hole scores, not both.');
+  if (status !== 'completed') throw new Error('A total is only for a completed round.');
+  if (!Number.isInteger(grossTotal) || grossTotal < eventHoles || grossTotal > eventHoles * 20) {
+    throw new Error(`A ${eventHoles}-hole total must be between ${eventHoles} and ${eventHoles * 20}.`);
+  }
 }
 
 export function checkShowdowns(pairs: { team_x: string; team_y: string }[], teamIds: string[]): void {

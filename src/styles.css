@@ -446,3 +446,8 @@ section .login-list { list-style: none; padding: 0; margin: 0 0 1.25rem; }
 .sd-edit-row .sd-edit-vs { font-family: var(--display); font-weight: 900; font-style: italic; color: var(--led); font-size: 1.3rem; }
 .sd-presets { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0 0.75rem; }
 .showdown-record td.num { font-variant-numeric: tabular-nums; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.seg button { background: transparent; color: var(--muted); border: 0; padding: 0.3rem 0.7rem; font: inherit; font-size: 0.8rem; cursor: pointer; }
+.seg button.on { background: var(--turf); color: var(--turf-ink); font-weight: 700; }
+.total-entry { display: flex; align-items: center; gap: 0.6rem; margin: 0.6rem 0 0.2rem; font-weight: 600; }
+.total-entry input { width: 4.5rem; font-size: 1.2rem; }

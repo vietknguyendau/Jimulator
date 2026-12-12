@@ -3,7 +3,7 @@ import { useApp } from '../app';
 import { fmt, money, PhaseBadge, playerName, pos, roundsFor, Section, teamById, teamName, teamPlayers } from '../components';
 import { DEMO_COMMISSIONER } from '../data/localRepo';
 import { eventPhase } from '../lib/eventPhase';
-import { defaultTitle, EVENT_FORMATS, EVENT_POINTS, eventOutcome, eventTitle, FORMAT_LABEL, fullEventName, isComplete, holesPlayed, isTeamCard, matchList, matches, potSummary, total } from '../lib/league';
+import { defaultTitle, totalOnlyAllowed, EVENT_FORMATS, EVENT_POINTS, eventOutcome, eventTitle, FORMAT_LABEL, fullEventName, isComplete, holesPlayed, isTeamCard, matchList, matches, potSummary, total } from '../lib/league';
 import { formatSessionDate, formatStartTime, leagueInstant } from '../lib/time';
 import type { Card, CardStatus, EventFormat, LeagueEvent, Player, SimSettings, Team } from '../lib/types';
 import type { Login } from '../data/repo';
@@ -636,7 +636,7 @@ function LockStep({ e }: { e: LeagueEvent }) {
 // ---------------------------------------------------------------------------
 // Scorecards
 // ---------------------------------------------------------------------------
-type Draft = { holes: (number | null)[]; status: CardStatus; dirty: boolean };
+type Draft = { holes: (number | null)[]; status: CardStatus; dirty: boolean; mode: 'holes' | 'total'; total: string };
 
 function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
   const { snap, repo, act, toast } = useApp();
@@ -645,7 +645,14 @@ function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
     [snap, e.id, t],
   );
   const round = snap.rounds.find((r) => r.event_id === e.id && r.team_id === t.id);
-  const fromServer = () => Object.fromEntries(cards.map((c) => [c.id, { holes: c.hole_scores, status: c.status, dirty: false } as Draft]));
+  const allowTotal = totalOnlyAllowed(e.format);
+  const fromServer = () =>
+    Object.fromEntries(
+      cards.map((c) => [
+        c.id,
+        { holes: c.hole_scores, status: c.status, dirty: false, mode: c.gross_total != null ? 'total' : 'holes', total: c.gross_total != null ? String(c.gross_total) : '' } as Draft,
+      ]),
+    );
   const [drafts, setDrafts] = useState<Record<string, Draft>>(fromServer);
   useEffect(() => {
     setDrafts((cur) => {
@@ -672,17 +679,39 @@ function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
       if (full && (status === 'pending' || status === 'dnf')) status = 'completed';
       if (!full && status === 'completed') status = 'pending';
       if (played > 0 && status === 'dna') status = 'pending';
-      return { ...cur, [id]: { holes, status, dirty: true } };
+      return { ...cur, [id]: { ...d, holes, status, dirty: true } };
     });
+  const setTotal = (id: string, v: string) =>
+    setDrafts((cur) => {
+      const d = cur[id];
+      const clean = v.replace(/\D/g, '').slice(0, 3);
+      const status: CardStatus = clean ? 'completed' : d.status === 'completed' ? 'pending' : d.status;
+      return { ...cur, [id]: { ...d, total: clean, status, dirty: true } };
+    });
+  const setMode = (id: string, mode: Draft['mode']) => {
+    const d0 = drafts[id];
+    if (!d0 || d0.mode === mode) return;
+    if (mode === 'total' && holesPlayed(d0.holes) > 0 && !confirm('Switch to a total only? The hole-by-hole scores for this card will be cleared.')) return;
+    setDrafts((cur) => {
+      const d = cur[id];
+      const status: CardStatus = d.status === 'completed' ? 'pending' : d.status;
+      return { ...cur, [id]: { ...d, mode, holes: Array(18).fill(null), total: '', status, dirty: true } };
+    });
+  };
   const setStatus = (id: string, status: CardStatus) =>
-    setDrafts((cur) => ({ ...cur, [id]: { ...cur[id], status, holes: status === 'dna' ? Array(18).fill(null) : cur[id].holes, dirty: true } }));
+    setDrafts((cur) => ({
+      ...cur,
+      [id]: { ...cur[id], status, holes: status === 'dna' ? Array(18).fill(null) : cur[id].holes, total: status === 'dna' ? '' : cur[id].total, mode: status === 'dna' ? 'holes' : cur[id].mode, dirty: true },
+    }));
 
   const saveAll = async () => {
     let ok = true;
     for (const id of dirtyIds) {
       const d = drafts[id];
       try {
-        await repo.saveCard(id, d.holes, d.status);
+        const useTotal = d.mode === 'total' && d.status === 'completed';
+        if (d.mode === 'total' && d.status === 'completed' && !d.total) throw new Error('Enter the gross total.');
+        await repo.saveCard(id, useTotal ? Array(18).fill(null) : d.holes, d.status, useTotal ? Number(d.total) : null);
         setDrafts((cur) => ({ ...cur, [id]: { ...cur[id], dirty: false } }));
       } catch (err) {
         ok = false;
@@ -709,15 +738,39 @@ function TeamScores({ e, t }: { e: LeagueEvent; t: Team }) {
           <div key={c.id} className={`card18 ${d.dirty ? 'unsaved' : ''}`}>
             <div className="card18-head">
               <strong>{label(c)}</strong>
-              <span className="muted small">{e.holes === 18 && <>Out {sub(out)} · In {sub(inn)} · </>}<span className="led">Total {holesPlayed(d.holes) ? total(d.holes) : '—'}</span>{e.holes === 9 && ' · 9 holes'}</span>
+              {d.mode === 'holes' ? (
+                <span className="muted small">{e.holes === 18 && <>Out {sub(out)} · In {sub(inn)} · </>}<span className="led">Total {holesPlayed(d.holes) ? total(d.holes) : '—'}</span>{e.holes === 9 && ' · 9 holes'}</span>
+              ) : (
+                <span className="muted small">{e.holes}-hole total only</span>
+              )}
+              {allowTotal && editable && d.status !== 'dna' && (
+                <span className="seg" role="group" aria-label={`${label(c)} entry`}>
+                  <button type="button" className={d.mode === 'holes' ? 'on' : ''} aria-pressed={d.mode === 'holes'} onClick={() => setMode(c.id, 'holes')}>Hole by hole</button>
+                  <button type="button" className={d.mode === 'total' ? 'on' : ''} aria-pressed={d.mode === 'total'} onClick={() => setMode(c.id, 'total')}>Total only</button>
+                </span>
+              )}
               <select aria-label={`${label(c)} status`} disabled={!editable} value={d.status} onChange={(x) => setStatus(c.id, x.target.value as CardStatus)}>
                 <option value="pending">In progress</option>
-                <option value="completed" disabled={!isComplete(d.holes, e.holes)}>Completed</option>
+                <option value="completed" disabled={d.mode === 'holes' ? !isComplete(d.holes, e.holes) : !d.total}>Completed</option>
                 <option value="dnf">Did not finish</option>
                 <option value="dna">Did not play</option>
               </select>
             </div>
-            {(e.holes === 9 ? [0] : [0, 9]).map((startHole) => (
+            {d.mode === 'total' && d.status !== 'dna' && (
+              <label className="total-entry">
+                Gross total
+                <input
+                  className="hole"
+                  inputMode="numeric"
+                  aria-label={`${label(c)} gross total`}
+                  disabled={!editable}
+                  value={d.total}
+                  placeholder={String(e.holes * 4)}
+                  onChange={(x) => setTotal(c.id, x.target.value)}
+                />
+              </label>
+            )}
+            {d.mode === 'holes' && (e.holes === 9 ? [0] : [0, 9]).map((startHole) => (
               <div key={startHole} className="holes9">
                 {d.holes.slice(startHole, startHole + 9).map((h, k) => {
                   const i = startHole + k;

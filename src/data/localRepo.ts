@@ -2,7 +2,7 @@
 // Used when the league server isn't available (local dev, or no database connected yet), and by the tests.
 import { defaultTitle, EVENT_FORMATS, eventOutcome, fullEventName, isTeamCard, liveShowdownScores } from '../lib/league';
 import type { CardStatus, Snapshot } from '../lib/types';
-import { checkCard, checkShowdowns, checkTime, type EventSetupPatch, type Repo } from './repo';
+import { checkCard, checkShowdowns, checkTime, checkTotal, type EventSetupPatch, type Repo } from './repo';
 
 export interface KV {
   getItem(k: string): string | null;
@@ -255,7 +255,7 @@ export class LocalRepo implements Repo {
     });
   }
 
-  async saveCard(cardId: string, holes: (number | null)[], status: CardStatus) {
+  async saveCard(cardId: string, holes: (number | null)[], status: CardStatus, grossTotal: number | null = null) {
     this.mutate((s) => {
       const c = s.cards.find((x) => x.id === cardId);
       if (!c) throw new Error('Scorecard not found.');
@@ -264,8 +264,9 @@ export class LocalRepo implements Repo {
       if (s.rounds.find((r) => r.event_id === c.event_id && r.team_id === c.team_id)?.status === 'submitted') {
         throw new RuleError("This team's round is submitted. Reopen it to change a score.");
       }
-      checkCard(holes, status, e.holes);
-      Object.assign(c, { hole_scores: holes, status, updated_at: now() });
+      checkCard(holes, status, e.holes, grossTotal != null);
+      checkTotal(grossTotal, holes, status, e.holes, e.format);
+      Object.assign(c, { hole_scores: holes, gross_total: grossTotal, status, updated_at: now() });
     });
   }
 

@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { makeServer, upgrade, type Db } from '../api/_lib/server';
 import { leagueSetupFile, seedDemoFile } from '../scripts/generate-sql';
 import { buildDemoSnapshot, cardFor, ids } from '../src/data/demoSeed';
-import { eventOutcome, liveShowdownScores, showdownRecords, showdownState } from '../src/lib/league';
+import { eventOutcome, teamScore, liveShowdownScores, showdownRecords, showdownState } from '../src/lib/league';
 import type { Snapshot } from '../src/lib/types';
 
 const ROOT = join(__dirname, '..');
@@ -57,6 +57,8 @@ async function connect(pg: PGlite) {
   };
 }
 const ok = (msg: string | null) => expect(msg).toBeNull();
+const teamScoreOf = (s: Snapshot, eventNo: number, teamNo: number) =>
+  teamScore(s, s.events.find((e) => e.event_number === eventNo)!, s.teams.find((t) => t.team_number === teamNo)!).score;
 
 describe('commissioner sign-in', () => {
   let c: Client;
@@ -201,7 +203,7 @@ describe('editing events', () => {
     `);
     const db: Db = { query: async (text, params = []) => (await pg.query(text, params)).rows as never[] };
     await expect(pg.query(`update events set format = 'scramble' where event_number = 3`)).rejects.toThrow(/official_format/);
-    expect(await upgrade(db)).toEqual([4, 5]);
+    expect(await upgrade(db)).toEqual([4, 5, 6]);
     expect(await upgrade(db)).toEqual([]);
     const rows = (await pg.query<{ format: string; holes: number; name: string }>(`select format, holes, name from events order by event_number`)).rows;
     expect(rows).toEqual([
@@ -216,6 +218,49 @@ describe('editing events', () => {
     // A fresh setup from db/neon_setup.sql already includes it.
     const fresh = await freshDb(leagueSetupFile());
     expect(await upgrade({ query: async (t, p = []) => (await fresh.query(t, p)).rows as never[] })).toEqual([]);
+  });
+});
+
+describe('total-only scores', () => {
+  it('scramble and stroke play take a gross total; best ball and match play need every hole', async () => {
+    const c = await connect(await freshDb(leagueSetupFile()));
+    await c.sql(`update events set course_name = 'The Wilds Golf Club', tees = 'Members'`);
+    const blank = Array(18).fill(null);
+    // Event 1 scramble: the four totals from the first night.
+    ok(await c.act('lockEvent', { event_id: ids.eid(1) }));
+    let s = await c.snapshot(true);
+    const totals: Record<number, number> = { 1: 75, 2: 77, 3: 78, 4: 74 };
+    for (const card of s.cards.filter((x) => x.event_id === ids.eid(1))) {
+      const tn = s.teams.find((t) => t.id === card.team_id)!.team_number;
+      expect(await c.act('saveCard', { card_id: card.id, holes: blank, status: 'completed', gross_total: 5 })).toMatch(/between 18 and 360/);
+      expect(await c.act('saveCard', { card_id: card.id, holes: [4, ...blank.slice(1)], status: 'completed', gross_total: 74 })).toMatch(/not both/);
+      expect(await c.act('saveCard', { card_id: card.id, holes: blank, status: 'pending', gross_total: 74 })).toMatch(/completed round/);
+      ok(await c.act('saveCard', { card_id: card.id, holes: blank, status: 'completed', gross_total: totals[tn] }));
+    }
+    for (let t = 1; t <= 4; t++) ok(await c.act('submitRound', { event_id: ids.eid(1), team_id: ids.tid(t) }));
+    s = await c.snapshot(true);
+    const out = eventOutcome(s, s.events[0]);
+    expect(out.blockers).toEqual([]);
+    ok(await c.act('publishEvent', { event_id: ids.eid(1) }));
+    const got = (await c.snapshot(false)).results.filter((r) => r.event_id === ids.eid(1)).sort((a, b) => a.position - b.position);
+    expect(got.map((r) => [r.team_id, r.score, r.points])).toEqual([[ids.tid(4), 74, 10], [ids.tid(1), 75, 7], [ids.tid(2), 77, 5], [ids.tid(3), 78, 3]]);
+    expect(got.map((r) => [r.team_id, r.position, r.points])).toEqual(out.results.map((r) => [r.team_id, r.position, r.points]));
+
+    // Event 3 (9-hole stroke play): one golfer by total, the partner hole by hole.
+    ok(await c.act('lockEvent', { event_id: ids.eid(3) }));
+    s = await c.snapshot(true);
+    const [a, b] = s.cards.filter((x) => x.event_id === ids.eid(3) && x.team_id === ids.tid(1));
+    ok(await c.act('saveCard', { card_id: a.id, holes: blank, status: 'completed', gross_total: 42 }));
+    ok(await c.act('saveCard', { card_id: b.id, holes: [5, 5, 5, 5, 5, 5, 5, 5, 5, ...Array(9).fill(null)], status: 'completed' }));
+    s = await c.snapshot(true);
+    expect(teamScoreOf(s, 3, 1)).toBe(87);
+    expect(await c.act('saveCard', { card_id: a.id, holes: blank, status: 'completed', gross_total: 200 })).toMatch(/between 9 and 180/);
+
+    // Event 4 best ball: totals refused.
+    ok(await c.act('lockEvent', { event_id: ids.eid(4) }));
+    s = await c.snapshot(true);
+    const bb = s.cards.find((x) => x.event_id === ids.eid(4))!;
+    expect(await c.act('saveCard', { card_id: bb.id, holes: blank, status: 'completed', gross_total: 80 })).toMatch(/hole by hole/);
   });
 });
 

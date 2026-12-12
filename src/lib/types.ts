@@ -75,6 +75,8 @@ export interface Card {
   team_id: string;
   player_id: string | null;
   hole_scores: (number | null)[];
+  /** Gross total entered without hole-by-hole scores (scramble, alternate shot, stroke play only). */
+  gross_total?: number | null;
   status: CardStatus;
   updated_at: string;
 }

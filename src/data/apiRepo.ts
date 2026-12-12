@@ -66,9 +66,9 @@ export class ApiRepo implements Repo {
   setPairing = (event_id: string, team_x: string, team_y: string, swap: boolean) => this.act('setPairing', { event_id, team_x, team_y, swap });
   lockEvent = (event_id: string) => this.act('lockEvent', { event_id });
   unlockEvent = (event_id: string) => this.act('unlockEvent', { event_id });
-  saveCard = async (card_id: string, holes: (number | null)[], status: CardStatus) => {
-    checkCard(holes, status);
-    return this.act('saveCard', { card_id, holes, status });
+  saveCard = async (card_id: string, holes: (number | null)[], status: CardStatus, grossTotal: number | null = null) => {
+    checkCard(holes, status, undefined, grossTotal != null);
+    return this.act('saveCard', { card_id, holes, status, gross_total: grossTotal });
   };
   submitRound = (event_id: string, team_id: string) => this.act('submitRound', { event_id, team_id });
   reopenRound = (event_id: string, team_id: string) => this.act('reopenRound', { event_id, team_id });
